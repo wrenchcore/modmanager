@@ -1,3 +1,12 @@
+// Tests of mod.json's rules. The shared cases come from testdata/manifests.json, which manifest/native/tests reads too,
+// so the Go package and the plugin agree message for message; the rest are written on the spot:
+//
+//	shared cases   every manifest gives exactly its case's error as the first line, none when it is valid; every
+//	               sdk and SDK version pair gives its compatibility error
+//	dependencies   left out, they read as an empty list, never nil
+//	every problem  a manifest breaking several rules names each field on a line of its own
+//	write          an empty dependency list is written as [] and reads back
+
 package manifest
 
 import (

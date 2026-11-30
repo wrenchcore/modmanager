@@ -1,3 +1,9 @@
+/* The functions manifest.h declares. cJSON keeps every field of an object, repeats included, so a field is checked
+   only where no later one has its name, matching encoding/json's last-wins. The plugin gives one message where the Go
+   package lists every problem, so it gives the Go package's first: an unknown name or a value of another type, the
+   first by the byte order of the names, then the values in the order id, name, version, sdk, dependencies. Versions are read digit by digit into ints, at most 9 digits a number, so
+   they compare as the Go package's do. */
+
 #include "manifest/native/manifest.h"
 
 #include <stdarg.h>

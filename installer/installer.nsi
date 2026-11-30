@@ -1,6 +1,13 @@
 ; The installer of the mod manager: puts what WDModManager.zip holds into the bin folder of Watch Dogs 2, and gives
 ; each install its own entry in Windows' list of installed apps.
 ; makensis -DVERSION=<version> -DBUILD=<build folder> -DOUT=<setup.exe> installer.nsi, which `make dist` runs.
+;
+;   find       the game's folder from the launchers' uninstall entries, both registry views; another folder by hand
+;   install    bin\WDModManager.asi, bin\dinput8.dll unless one is there already, and the mods folder; the
+;              uninstaller and LICENSES.txt in ProgramData\WDModManager\<id>, one id per game folder, recorded under
+;              the uninstall key WDModManager-<id> with the game's folder as InstallLocation
+;   uninstall  the plugin, modmanager-bus.log, patch3 only while its marker patch3.modmanager says it is the manager's,
+;              the registry entry and the install's ProgramData folder; dinput8.dll and the mods folder stay
 
 Unicode true
 ManifestDPIAware true

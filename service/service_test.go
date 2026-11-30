@@ -1,4 +1,12 @@
-package modmanager
+// Tests of the client against a stand-in for the plugin served on a real router, every connection dialled over an
+// in-memory pipe. The stand-in answers with the mods as native/plugin.c writes them: a mod with mod.json and an
+// archive mod whose folder has none, sent without a manifest.
+//
+//	game dir     GameDir fails without WDMODMANAGER_GAME_DIR and returns it when set
+//	list         List decodes every field, and gives the archive mod an empty manifest with empty dependencies
+//	set enabled  SetEnabled returns the switched list; a folder the plugin does not have fails
+
+package service
 
 import (
 	"context"
@@ -8,7 +16,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/wrenchcore/modmanager/bus"
+	"github.com/wrenchcore/bus/client"
+	"github.com/wrenchcore/bus/router"
 )
 
 func TestGameDirComesFromTheModManager(t *testing.T) {
@@ -51,30 +60,30 @@ func (p *fakePlugin) SetEnabled(_ context.Context, in struct {
 
 func connect(t *testing.T) *Client {
 	t.Helper()
-	router := bus.NewRouter()
+	r := router.New()
 	dial := func(context.Context) (io.ReadWriteCloser, error) {
-		client, server := net.Pipe()
-		go router.Handle(server)
-		return client, nil
+		near, far := net.Pipe()
+		go r.Handle(far)
+		return near, nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	served := bus.NewOver(dial)
+	served := client.NewOver(dial)
 	p := &fakePlugin{mods: []map[string]any{
 		{"folder": "TrafficTweaks", "enabled": true, "refused": "", "archive": true, "loaded": true, "running": true,
 			"manifest": map[string]any{"id": "TrafficTweaks", "name": "Traffic Tweaks", "version": "1.2.0", "sdk": "0.1",
 				"dependencies": []string{}}},
 		{"folder": "old", "enabled": true, "refused": "", "archive": true, "loaded": true, "running": false},
 	}}
-	if err := bus.Serve[plugin](served, Service, p); err != nil {
+	if err := client.Serve[plugin](served, Name, p); err != nil {
 		t.Fatal(err)
 	}
 	served.Start(ctx)
 	// The service is up once its own call answers.
-	if _, err := bus.Call[[]Mod](ctx, served, Service, "List", struct{}{}); err != nil {
+	if _, err := client.Call[[]Mod](ctx, served, Name, "List", struct{}{}); err != nil {
 		t.Fatal(err)
 	}
-	caller := bus.NewOver(dial)
+	caller := client.NewOver(dial)
 	caller.Start(ctx)
 	return NewClient(caller)
 }

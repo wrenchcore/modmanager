@@ -1,5 +1,21 @@
-// Package manifest reads and checks mod.json: a mod's id, name and version, the SDK it was built for and the mods it
-// needs. The mod manager's plugin applies the same rules in native/manifest.c; both pass testdata/manifests.json.
+// Package manifest reads, checks and writes mod.json, the file that makes a folder of mods a mod made with Wrenchcore
+// SDK: what its program is called, what SDK it needs and which mods load before it. The plugin applies the same rules
+// with the same messages in manifest/native/manifest.c; both pass testdata/manifests.json.
+//
+// mod.json is one JSON object, optionally after a UTF-8 byte order mark that Windows editors write:
+//
+//	id            string    1 to 64 of A-Z a-z 0-9 _ -, compared without case; the program is <id>.exe
+//	name          string    what players read, not empty
+//	version       string    MAJOR.MINOR.PATCH
+//	sdk           string    MAJOR.MINOR of the SDK the mod was built for
+//	dependencies  [string]  optional: ids of the mods that load first; read as [] when left out
+//
+// A number is 0 or 1 to 9 digits without a leading zero, so the plugin reads it into an int too. Any other field, or
+// a field of another type, is refused; a repeated field keeps its last value, as encoding/json does. Parse reports
+// every problem, one per line, the first being the message the plugin gives.
+//
+// Compatible holds the SDK rule: a mod runs on an SDK with the same major and an equal or later minor. Write puts
+// dependencies down as an array even when there are none.
 package manifest
 
 import (

@@ -9,7 +9,7 @@ Fixes go into the latest release only.
 ## What counts
 
 - A mod's `mod.json` or archive that makes the mod manager write outside the game's folder, run code it should not, or damage the game's own files.
-- The bus's router accepting connections from another machine.
+- A call to the `modmanager` service that switches or touches anything outside a folder of the mods folder.
 - The installer or uninstaller changing files outside the folders it names.
 
 A mod that misbehaves by its own design is not a vulnerability of the mod manager: mods with programs run with the same rights as the game.

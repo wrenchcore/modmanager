@@ -1,3 +1,32 @@
+/* WDModManager.asi, the mod manager: a plugin Ultimate ASI Loader (dinput8.dll) loads into Watch Dogs 2, which builds
+   the mods folder into one archive the game reads, runs the mods' programs and serves the modmanager service on the
+   bus. Windows only; built for Watch Dogs 2 on PC and refusing any other executable.
+
+   At launch, from InitializeASI at the game's entry point, before the engine opens an archive:
+     1. find the game by bin\WatchDogs2.exe; set WDMODMANAGER_GAME_DIR for the programs; open mods\modmanager.log
+     2. read the SDK's version from bin\WD2WrenchcoreSDK\VERSION; without it, mods with mod.json are refused
+     3. move a patch3 this manager did not write into mods\patch3_previous, where it loads as a mod
+     4. scan mods\<folder> in name order: ! in front or a file disabled turns a mod off; mod.json is read and checked
+        (manifest/native), then mods_order refuses broken dependencies and orders the rest
+     5. collect archives in load order, later wins: the SDK's bridge bin\WD2WrenchcoreSDK\game.fat first, then
+        game.fat of a mod with mod.json, or every <name>.fat with its <name>.dat of a folder without
+     6. build data_win64\patch3.fat and .dat from them with fat_merge (disrupt's native/fat.h), unless the
+        fingerprint in patch3.modmanager, one line per archive, matches; with none, remove the slot
+     7. with the SDK: start each loading mod's <id>.exe, watch them every second (launch.h) and join the bus
+        (bus_start), serving modmanager
+
+   The game's files stay consistent if it stops at any step: the slot is written to .tmp files, the marker set to
+   pending, the .dat swapped in, then the .fat; a failure after the .dat leaves no slot and the next launch builds it.
+
+   The service, msgpack bodies as package service reads them:
+
+     List        {}                                  the mods as the last scan saw them (take_snapshot)
+     SetEnabled  {"folder": string, "enabled": bool}  switch_mod, then the mods once the watcher ran a round
+
+   A mod is {"folder", "manifest" (left out without a readable mod.json), "enabled", "refused", "archive", "loaded",
+   "running"}. Logs: mods\modmanager.log for players, rewritten each launch; modmanager-bus.log in the SDK's folder for
+   the bus's steps. */
+
 #define WIN32_LEAN_AND_MEAN
 #define UNICODE
 #include <windows.h>
@@ -7,8 +36,8 @@
 #include <string.h>
 #include <wchar.h>
 
-#include "bus/native/bus.h"
 #include "manifest/native/manifest.h"
+#include "native/bus.h"
 #include "native/fat.h"
 #include "native/launch.h"
 
@@ -430,7 +459,7 @@ static int has_archive_folder(const wchar_t *folder) {
     return found;
 }
 
-/* Writes m as modmanager.Mod's manifest field, manifest.Manifest. */
+/* Writes m as service.Mod's manifest field, manifest.Manifest. */
 static void write_manifest(mpack_writer_t *w, const manifest *m) {
     mpack_start_map(w, 5);
     mpack_write_cstr(w, "id");
@@ -455,7 +484,7 @@ static void write_bool(mpack_writer_t *w, const char *key, int value) {
 
 static int program_of(const mod_folder *mod, const mod_node *node, wchar_t *folder, wchar_t *program);
 
-/* Replaces the snapshot with what set holds, as the list of modmanager.Mod the service answers List with. Runs where
+/* Replaces the snapshot with what set holds, as the list of service.Mod the service answers List with. Runs where
    launch_programs does: once on the starting thread, then on the watcher's, which launch_running needs. */
 static void take_snapshot(const mod_set *set) {
     char *data = NULL;
@@ -555,7 +584,7 @@ static void write_snapshot(mpack_writer_t *result) {
     ReleaseSRWLockShared(&snapshot_lock);
 }
 
-/* The service modmanager on the bus, which the Go package modmanager calls: List, and SetEnabled with
+/* The service modmanager on the bus, which the Go package service calls: List, and SetEnabled with
    {"folder", "enabled"}; both answer the mods as List does. */
 static int serve_modmanager(const char *caller, const char *method, mpack_node_t args, mpack_writer_t *result,
                             char *err, size_t errlen) {

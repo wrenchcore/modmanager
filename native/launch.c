@@ -1,3 +1,10 @@
+/* The functions launch.h declares. A program is started suspended, put into the job and resumed, so it never runs
+   outside the job; its standard input is NUL. The watcher keeps per program the file time it was built from (built)
+   and the one seen in the last round (seen): a new build starts once both rounds agree, so a file still being copied
+   never runs, and the old process is terminated and waited for first. A restart for LAUNCH_RESTART_CODE appends to
+   the log; any other start rewrites it. rounds_started and rounds_done, under rounds_lock, let launch_rescan_now wait
+   for a round that began after it woke the watcher. */
+
 #define WIN32_LEAN_AND_MEAN
 #define UNICODE
 #include <windows.h>

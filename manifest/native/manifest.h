@@ -1,9 +1,21 @@
+/* mod.json in C for the plugin, with the rules and messages of the Go package manifest, whose package comment lays
+   out the fields; both pass manifest/testdata/manifests.json. Plain C11 on cJSON (include path: its folder), so the
+   host tests it.
+
+     manifest_parse       reads and checks one mod.json; the message is the first problem the Go package reports
+     manifest_compatible  the SDK rule: same major, the mod's minor not above the SDK's
+     mods_order           the load order of a mods folder:
+                            1. mods sharing an id are refused, each naming the other's folder
+                            2. a mod needing a mod that is missing or refused is refused, until nothing changes, so
+                               a refusal runs down the chain
+                            3. Kahn's algorithm places each mod after the mods it needs, taking the first ready mod in
+                               the caller's order (folder names) each time
+                            4. what is left is in a cycle or needs a mod in one, and is refused as a cycle */
+
 #ifndef MANIFEST_H
 #define MANIFEST_H
 
 #include <stddef.h>
-
-/* mod.json, with the rules of the Go package manifest; both pass manifest/testdata/manifests.json. */
 
 #define MANIFEST_ID_MAX 64
 #define MANIFEST_REASON_LEN 256

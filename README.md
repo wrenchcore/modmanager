@@ -157,11 +157,8 @@ A mod loads after the mods it needs. The manager refuses a mod whose `mod.json` 
 
 | Package | What it holds |
 | --- | --- |
-| [`bus`](bus) | The bus's protocol: a connection to the router (`New`, `Serve`, `Call`, `Stream`, `Publish`, `Subscribe`) and the router's side (`Router`, `Listen`), whose program Wrenchcore SDK ships; [`bus/native`](bus/native) is the connection in C. |
-| [`modmanager`](modmanager.go) | A client of the `modmanager` service: `List` and `SetEnabled`. |
+| [`service`](service) | A client of the `modmanager` service on [the bus](https://github.com/wrenchcore/bus): `List` and `SetEnabled`; `GameDir` for a mod's program. |
 | [`manifest`](manifest) | Reads, checks and writes `mod.json` with the same rules as the plugin; both pass [`manifest/testdata/manifests.json`](manifest/testdata/manifests.json). |
-| [`pipe`](pipe) | Opens Windows named pipes the way Wine lets them be opened. |
-
 ## Build from source
 
 You need Go 1.27, [Zig](https://ziglang.org) for the Windows build, a C compiler with AddressSanitizer for the native tests and [NSIS](https://nsis.sourceforge.io) (`makensis`) for the installer.
@@ -176,7 +173,7 @@ make dist        # build/dist/WDModManager-setup.exe and WDModManager.zip, for e
 make dev GAME_DIR=<game folder>   # install, with the game closed
 ```
 
-`make bus` builds `build/bus.a`, the C side of the bus with MPack, for other plugins in the game.
+The build fetches two Go modules and compiles their C into the plugin: the bus's client from [github.com/wrenchcore/bus](https://github.com/wrenchcore/bus) at the commit `go.mod` requires, and the `.fat` reader from [github.com/wrenchcore/disrupt](https://github.com/wrenchcore/disrupt) at `DISRUPT_VERSION` in the `Makefile`.
 
 ## Credits
 

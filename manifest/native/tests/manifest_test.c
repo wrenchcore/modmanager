@@ -1,3 +1,17 @@
+/* Tests of manifest/native, built for the host with AddressSanitizer and UndefinedBehaviorSanitizer by make test, so
+   any read or write out of bounds fails the run. The shared cases come from the file named on the command line,
+   manifest/testdata/manifests.json, which the Go package's tests read too; the folders of the load-order cases are
+   made on the spot as mod.json texts:
+
+     shared cases      each manifest gives exactly its case's error, none when valid; each sdk and SDK version pair
+                       gives its compatibility error
+     parse             a valid mod.json fills every field, dependencies included; an unknown field is named
+     order             folders without dependencies keep their order; a mod loads after the mods it needs, ids
+                       compared without case
+     refusals          a missing dependency refuses the whole chain above it; two folders with one id, in any case,
+                       refuse both; a cycle refuses its mods and a mod needing one of them; a mod the caller refused
+                       stays out and refuses those needing it */
+
 #include "manifest/native/manifest.h"
 
 #include <stdio.h>

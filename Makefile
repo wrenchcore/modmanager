@@ -2,14 +2,13 @@
 #   WDModManager.asi                  the mod manager, loaded by Ultimate ASI Loader (dinput8.dll)
 #
 #   make            build it into build/
-#   make bus        build/bus.a, the bus's C side with MPack, for other plugins
 #   make deps       fetch the third-party code the build needs into VENDOR
 #   make test       format, vet and tests of the Go and C parts
 #   make dev        install into the game in GAME_DIR
 #   make dist       the release for every game: build/dist/WDModManager-setup.exe (NSIS) and WDModManager.zip
 #   make clean      remove the builds
 #
-# Every C include is a path from this folder (-I.).
+# C includes are paths from this folder, from the bus module and from the disrupt module (-I.).
 ZIG ?= zig
 CC_NATIVE ?= cc
 GO ?= go
@@ -17,7 +16,7 @@ GO ?= go
 VENDOR ?= third_party
 # cJSON 1.7.18 (https://github.com/DaveGamble/cJSON, MIT), checked out; the plugin reads mod.json with it.
 CJSON ?= $(VENDOR)/cjson
-# MPack 1.1.1 (https://github.com/ludocode/mpack, MIT), its amalgamation unpacked: the C side of the bus encodes with it.
+# MPack 1.1.1 (https://github.com/ludocode/mpack, MIT), its amalgamation unpacked: the bus's C client encodes with it.
 MPACK ?= $(VENDOR)/mpack
 MPACK_URL := https://github.com/ludocode/mpack/releases/download/v1.1.1/mpack-amalgamation-1.1.1.tar.gz
 MPACK_SRC := $(MPACK)/src/mpack
@@ -25,15 +24,24 @@ MPACK_SRC := $(MPACK)/src/mpack
 UAL_URL ?= https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/v10.0.5/Ultimate-ASI-Loader-NoPDB_x64.zip
 UAL_LICENSE_URL ?= https://raw.githubusercontent.com/ThirteenAG/Ultimate-ASI-Loader/v10.0.5/license
 
+# The bus's C client (native/bus.h) comes from the bus module at the commit go.mod requires. The .fat reader
+# (native/fat.h) comes from the disrupt module at DISRUPT_VERSION, a commit of its main; it is pinned here because no
+# Go code imports disrupt, so go.mod cannot hold it.
+BUS_MODULE := github.com/wrenchcore/bus
+DISRUPT_VERSION := v0.0.0-20261130174056-d48c73875042
+DISRUPT_MODULE := github.com/wrenchcore/disrupt@$(DISRUPT_VERSION)
+module_dir = $(shell $(GO) mod download $(1) && $(GO) list -m -f '{{.Dir}}' $(1))
+BUS := $(call module_dir,$(BUS_MODULE))
+DISRUPT := $(call module_dir,$(DISRUPT_MODULE))
+
 BUILD := build
 CFLAGS := -std=c11 -Wall -Wextra -Werror -O2
 VERSION := $(shell cat VERSION)
-BUS_C := bus/native/bus.c bus/native/bus_pipe.c
-SOURCES := native/fat.c native/launch.c native/plugin.c manifest/native/manifest.c $(BUS_C)
-HEADERS := $(wildcard native/*.h manifest/native/*.h bus/native/*.h)
+SOURCES := native/launch.c native/plugin.c manifest/native/manifest.c $(DISRUPT)/native/fat.c
+HEADERS := $(wildcard native/*.h manifest/native/*.h) $(BUS)/native/bus.h $(DISRUPT)/native/fat.h
 ASI := $(BUILD)/WDModManager.asi
 
-.PHONY: all deps test dev dist clean bus
+.PHONY: all deps test dev dist clean
 
 all: $(ASI)
 
@@ -52,56 +60,33 @@ $(BUILD)/cjson.o: $(CJSON)/cJSON.c $(CJSON)/cJSON.h
 	@mkdir -p $(BUILD)
 	$(ZIG) cc -target x86_64-windows-gnu -O2 -w -c $(CJSON)/cJSON.c -o $@
 
-$(BUILD)/mpack.o: $(MPACK_SRC)/mpack.c $(MPACK_SRC)/mpack.h
-	@mkdir -p $(BUILD)
-	$(ZIG) cc -target x86_64-windows-gnu -O2 -w -c $(MPACK_SRC)/mpack.c -o $@
+# The bus module's make lib, with its build and MPack redirected here: the module cache is read-only. The archive
+# holds MPack too.
+BUS_LIB := $(BUILD)/bus-client/bus.a
+$(BUS_LIB): $(BUS)/native/bus.c $(BUS)/native/bus_pipe.c $(BUS)/native/bus.h $(MPACK_SRC)/mpack.h
+	$(MAKE) -C $(BUS) lib BUILD=$(abspath $(BUILD)/bus-client) VENDOR=$(abspath $(VENDOR))
 
-$(ASI): $(SOURCES) $(HEADERS) $(BUILD)/cjson.o $(BUILD)/mpack.o VERSION
-	$(ZIG) cc -target x86_64-windows-gnu $(CFLAGS) -shared -I. -I$(CJSON) -I$(MPACK_SRC) \
-		-DWDMODMANAGER_VERSION='"$(VERSION)"' -o $@ $(SOURCES) $(BUILD)/cjson.o $(BUILD)/mpack.o -luser32
-
-# The C side of the bus with MPack, for other plugins in the game, such as Wrenchcore SDK's overlay, which build with
-# -I<this folder> -I$(MPACK_SRC).
-BUS_LIB := $(BUILD)/bus.a
-bus: $(BUS_LIB)
-$(BUS_LIB): $(BUS_C) bus/native/bus.h $(BUILD)/mpack.o
-	@mkdir -p $(BUILD)/bus
-	for src in $(BUS_C); do \
-		$(ZIG) cc -target x86_64-windows-gnu $(CFLAGS) -I. -I$(MPACK_SRC) -c $$src -o $(BUILD)/bus/$$(basename $$src .c).o || exit 1; \
-	done
-	$(ZIG) ar rcs $@ $(BUILD)/bus/*.o $(BUILD)/mpack.o
-
-
-$(BUILD)/fat_test: native/tests/fat_test.c native/fat.c native/fat.h
-	@mkdir -p $(BUILD)
-	$(CC_NATIVE) $(CFLAGS) -I. -fsanitize=address,undefined -o $@ native/tests/fat_test.c native/fat.c
+$(ASI): $(SOURCES) $(HEADERS) $(BUILD)/cjson.o $(BUS_LIB) VERSION
+	$(ZIG) cc -target x86_64-windows-gnu $(CFLAGS) -shared -I. -I$(BUS) -I$(DISRUPT) -I$(CJSON) -I$(MPACK_SRC) \
+		-DWDMODMANAGER_VERSION='"$(VERSION)"' -o $@ $(SOURCES) $(BUILD)/cjson.o $(BUS_LIB) -luser32
 
 $(BUILD)/native/cjson.o: $(CJSON)/cJSON.c $(CJSON)/cJSON.h
 	@mkdir -p $(BUILD)/native
 	$(CC_NATIVE) -O2 -w -fsanitize=address,undefined -c $(CJSON)/cJSON.c -o $@
-
-$(BUILD)/native/mpack.o: $(MPACK_SRC)/mpack.c $(MPACK_SRC)/mpack.h
-	@mkdir -p $(BUILD)/native
-	$(CC_NATIVE) -O2 -w -fsanitize=address,undefined -c $(MPACK_SRC)/mpack.c -o $@
 
 $(BUILD)/manifest_test: manifest/native/tests/manifest_test.c manifest/native/manifest.c manifest/native/manifest.h \
 		$(BUILD)/native/cjson.o
 	$(CC_NATIVE) $(CFLAGS) -I$(CJSON) -I. -fsanitize=address,undefined -o $@ manifest/native/tests/manifest_test.c \
 		manifest/native/manifest.c $(BUILD)/native/cjson.o
 
-$(BUILD)/bus_test: bus/native/tests/bus_test.c bus/native/bus.c bus/native/bus.h $(BUILD)/native/mpack.o
-	$(CC_NATIVE) $(CFLAGS) -I$(MPACK_SRC) -I. -fsanitize=address,undefined -o $@ bus/native/tests/bus_test.c \
-		bus/native/bus.c $(BUILD)/native/mpack.o
-
-# The plugin itself runs only in the game; building it checks that its Windows code still compiles.
-test: $(ASI) $(BUILD)/fat_test $(BUILD)/manifest_test $(BUILD)/bus_test
+# The plugin itself runs only in the game; building it checks that its Windows code still compiles. The bus client and
+# the .fat reader are tested in their own repositories.
+test: $(ASI) $(BUILD)/manifest_test
 	test -z "$$(gofmt -l .)"
 	$(GO) vet ./...
 	GOOS=windows GOARCH=amd64 $(GO) vet ./...
 	$(GO) test -race ./...
-	$(BUILD)/fat_test
 	$(BUILD)/manifest_test manifest/testdata/manifests.json
-	$(BUILD)/bus_test
 
 # The plugin is read at launch: install with the game closed.
 dev: all
