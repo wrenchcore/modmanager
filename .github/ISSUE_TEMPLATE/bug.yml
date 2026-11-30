@@ -1,0 +1,37 @@
+name: Bug report
+description: Something the mod manager does wrong.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Mod manager version
+      description: The first line of mods\modmanager.log.
+      placeholder: WDModManager 0.1.0 - Watch Dogs 2 - 2026-11-30 00:36:40
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows
+        - Linux (Wine or Proton)
+        - macOS (Wine)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: modmanager.log
+      description: Paste mods\modmanager.log from the game's folder, or drag the file here.
+      render: text
+    validations:
+      required: true
