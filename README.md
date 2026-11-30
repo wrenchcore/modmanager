@@ -1,3 +1,5 @@
+<p align="center"><img src=".github/assets/banner.svg" alt="Watch Dogs Mod Manager by wrenchcore" width="100%"></p>
+
 # Watch Dogs Mod Manager
 
 <p><strong>A mods folder for Watch Dogs 2 on PC.</strong></p>
