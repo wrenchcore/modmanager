@@ -10,8 +10,8 @@ github.com/vmihailenco/msgpack/v5 v5.4.1 h1:cQriyiUvjTwOHg8QZaPihLWeRAAVoCpE00IU
 github.com/vmihailenco/msgpack/v5 v5.4.1/go.mod h1:GaZTsDaehaPpQVyxrf5mtQlH+pc21PIudVV/E3rRQok=
 github.com/vmihailenco/tagparser/v2 v2.0.0 h1:y09buUbR+b5aycVFQs/g70pqKVZNBmxwAhO7/IwNM9g=
 github.com/vmihailenco/tagparser/v2 v2.0.0/go.mod h1:Wri+At7QHww0WTrCBeu4J6bNtoV6mEfg5OIWRZA9qds=
-github.com/wrenchcore/bus v0.0.0-20261130180543-1c325efd78d6 h1:AuZA8SBSvUrpSKvh/LQInUJ63wrNmomEJOTbHvIV3GM=
-github.com/wrenchcore/bus v0.0.0-20261130180543-1c325efd78d6/go.mod h1:lzVNUVcxjtjk8lvbozzcb2s8dwpwg83HLq6/RwZzIHg=
+github.com/wrenchcore/bus v0.0.0-20261130224338-d40f89a568a5 h1:1hnYsDdh//yx5X8xdqOiCqOGqXbgPHHAKOGnpYuVuo8=
+github.com/wrenchcore/bus v0.0.0-20261130224338-d40f89a568a5/go.mod h1:lzVNUVcxjtjk8lvbozzcb2s8dwpwg83HLq6/RwZzIHg=
 golang.org/x/sys v0.49.0 h1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=
 golang.org/x/sys v0.49.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
 gopkg.in/yaml.v3 v3.0.0-20200313102051-9f266ea9e77c h1:dUUwHk2QECo/6vqA44rthZ8ie2QXMNeKRTHCNY2nXvo=
