@@ -4,7 +4,8 @@
 
    At launch, from InitializeASI at the game's entry point, before the engine opens an archive:
      1. find the game by bin\WatchDogs2.exe; set WDMODMANAGER_GAME_DIR for the programs; open mods\modmanager.log
-     2. read the SDK's version from bin\WD2WrenchcoreSDK\VERSION; without it, mods with mod.json are refused
+     2. read the SDK's version from the version resource of its plugin, bin\WD2WrenchcoreSDK.asi, without loading it;
+        without it, mods with mod.json are refused
      3. move a patch3 this manager did not write into mods\patch3_previous, where it loads as a mod
      4. scan mods\<folder> in name order: ! in front or a file disabled turns a mod off; mod.json is read and checked
         (manifest/native), then mods_order refuses broken dependencies and orders the rest
@@ -57,7 +58,8 @@
 /* The archive the mods go into in data_win64: the game reads patch2, patch3, ... as long as each exists in turn
    ("patch%i%s" in its engine), so the mods get one of their own. */
 #define SLOT L"patch3"
-/* Wrenchcore SDK's folder in bin: its version in VERSION and its Lua bridge in game.fat. */
+/* Wrenchcore SDK's folder in bin, holding its Lua bridge in game.fat; its plugin, which carries its version, is
+   <folder>.asi beside it. */
 #define SDK_FOLDER L"WD2WrenchcoreSDK"
 
 /* A mod whose folder's name starts with ! is off, as is one whose folder holds DISABLED_FILE. */
@@ -799,15 +801,21 @@ static void launch_programs(void) {
     free_mods(&set);
 }
 
-/* Reads the installed SDK's version into sdk_version; leaves it empty when bin\WD2WrenchcoreSDK\VERSION is missing. */
+/* Reads the installed SDK's version into sdk_version as MAJOR.MINOR.PATCH, from the product version of its plugin's
+   version resource, which the SDK's build writes from its VERSION: the version is the one of the plugin that runs, and
+   reading the resource does not load the plugin. Leaves it empty without the plugin or a version in it. */
 static void read_sdk_version(void) {
-    wchar_t path[PATH_LEN];
-    swprintf(path, PATH_LEN, L"%ls\\VERSION", sdk_dir);
-    char *text = read_text(path);
-    if (!text) return;
-    size_t len = strcspn(text, "\r\n");
-    if (len < SDK_VERSION_LEN) memcpy(sdk_version, text, len);
-    free(text);
+    wchar_t plugin[PATH_LEN];
+    swprintf(plugin, PATH_LEN, L"%ls.asi", sdk_dir);
+    DWORD handle = 0, size = GetFileVersionInfoSizeW(plugin, &handle);
+    void *info = size ? malloc(size) : NULL;
+    VS_FIXEDFILEINFO *fixed = NULL;
+    UINT len = 0;
+    if (info && GetFileVersionInfoW(plugin, 0, size, info) && VerQueryValueW(info, L"\\", (void **)&fixed, &len) &&
+        len >= sizeof *fixed)
+        snprintf(sdk_version, SDK_VERSION_LEN, "%u.%u.%u", (unsigned)HIWORD(fixed->dwProductVersionMS),
+                 (unsigned)LOWORD(fixed->dwProductVersionMS), (unsigned)HIWORD(fixed->dwProductVersionLS));
+    free(info);
 }
 
 /* Whether mods\<folder>\<id>.exe exists for a mod with a readable mod.json. */

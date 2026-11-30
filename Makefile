@@ -68,7 +68,7 @@ $(BUS_LIB): $(BUS)/native/bus.c $(BUS)/native/bus_pipe.c $(BUS)/native/bus.h $(M
 
 $(ASI): $(SOURCES) $(HEADERS) $(BUILD)/cjson.o $(BUS_LIB) VERSION
 	$(ZIG) cc -target x86_64-windows-gnu $(CFLAGS) -shared -I. -I$(BUS) -I$(DISRUPT) -I$(CJSON) -I$(MPACK_SRC) \
-		-DWDMODMANAGER_VERSION='"$(VERSION)"' -o $@ $(SOURCES) $(BUILD)/cjson.o $(BUS_LIB) -luser32
+		-DWDMODMANAGER_VERSION='"$(VERSION)"' -o $@ $(SOURCES) $(BUILD)/cjson.o $(BUS_LIB) -luser32 -lversion
 
 $(BUILD)/native/cjson.o: $(CJSON)/cJSON.c $(CJSON)/cJSON.h
 	@mkdir -p $(BUILD)/native
