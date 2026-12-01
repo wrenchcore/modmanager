@@ -47,6 +47,9 @@ type Mod struct {
 	Code bool `json:"code"`
 	// Order is the mod's place in the load order, from 1; 0 for a mod that does not load.
 	Order int `json:"order"`
+	// Stamp is the package's last write time as Windows keeps it, 0 for a folder; it changes when a package is
+	// replaced under the same path.
+	Stamp uint64 `json:"stamp"`
 }
 
 // Client calls the mod manager over a connection to the bus.

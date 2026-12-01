@@ -50,7 +50,7 @@ func (p *fakePlugin) SetEnabled(_ context.Context, in struct {
 func mods() []map[string]any {
 	return []map[string]any{
 		{"path": `tools\TrafficTweaks.wcmod`, "enabled": true, "refused": "", "archive": true, "loaded": true,
-			"code": true, "order": 2,
+			"code": true, "order": 2, "stamp": uint64(134096832000000000),
 			"manifest": map[string]any{"id": "TrafficTweaks", "name": "Traffic Tweaks", "version": "1.2.0", "sdk": "0.1",
 				"dependencies": []string{}}},
 		{"path": "old", "enabled": true, "refused": "", "archive": true, "loaded": true, "code": false, "order": 1},
@@ -94,7 +94,7 @@ func TestListReadsTheModsThePluginSees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(mods) != 2 || mods[0].Manifest.Name != "Traffic Tweaks" || !mods[0].Code || mods[0].Order != 2 ||
+	if len(mods) != 2 || mods[0].Manifest.Name != "Traffic Tweaks" || !mods[0].Code || mods[0].Order != 2 || mods[0].Stamp != 134096832000000000 ||
 		!mods[0].Loaded || mods[0].Path != `tools\TrafficTweaks.wcmod` {
 		t.Fatalf("mods %+v", mods)
 	}

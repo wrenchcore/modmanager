@@ -34,7 +34,7 @@
      SetEnabled  {"path": string, "enabled": bool}  switch_mod, then the mods once the next scan ran
 
    A mod is {"path" (from mods\, with \), "manifest" (left out without a readable mod.json), "enabled", "refused",
-   "archive", "loaded", "code", "order"}. The topic modmanager carries the same list. Logs: mods\modmanager.log for
+   "archive", "loaded", "code", "order", "stamp" (a package's last write time, 0 for a folder)}. The topic modmanager carries the same list. Logs: mods\modmanager.log for
    players, rewritten each launch; modmanager-bus.log in the SDK's folder for the bus's steps. */
 
 #define WIN32_LEAN_AND_MEAN
@@ -110,6 +110,8 @@ typedef struct {
     /* A package's layout, from package_read. */
     int has_code, has_game;
     uint64_t fat_offset, fat_size, dat_offset, dat_size;
+    /* The package file's last write time, so a package replaced under the same path changes the list. */
+    uint64_t stamp;
     /* What collect_pairs found: the archives it took, and what the player should know about the mod. */
     size_t archives;
     char note[MANIFEST_REASON_LEN];
@@ -442,6 +444,7 @@ static void read_package(mod_entry *mod, mod_node *node) {
         if (!off) snprintf(node->refused, MANIFEST_REASON_LEN, "the package cannot be read");
         return;
     }
+    mod->stamp = time;
     int rc = package_read(f, size, &p, err, sizeof err);
     fclose(f);
     if (rc) {
@@ -604,7 +607,7 @@ static int take_snapshot(const mod_set *set) {
     for (size_t i = 0; i < set->count; i++) {
         const mod_entry *mod = &set->mods[i];
         const mod_node *node = &set->nodes[i];
-        mpack_start_map(&w, node->manifest ? 8 : 7);
+        mpack_start_map(&w, node->manifest ? 9 : 8);
         mpack_write_cstr(&w, "path");
         mpack_write_cstr(&w, mod->path_utf8);
         if (node->manifest) {
@@ -617,6 +620,8 @@ static int take_snapshot(const mod_set *set) {
         write_bool(&w, "archive", has_archive(mod));
         write_bool(&w, "loaded", archive_loaded(mod->path));
         write_bool(&w, "code", mod->has_code);
+        mpack_write_cstr(&w, "stamp");
+        mpack_write_u64(&w, mod->stamp);
         mpack_write_cstr(&w, "order");
         mpack_write_uint(&w, position[i]);
         mpack_finish_map(&w);
