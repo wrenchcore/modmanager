@@ -34,7 +34,7 @@ UAL_LICENSE_URL ?= https://raw.githubusercontent.com/ThirteenAG/Ultimate-ASI-Loa
 # (native/fat.h) comes from the disrupt module at DISRUPT_VERSION, a commit of its main; it is pinned here because no
 # Go code imports disrupt, so go.mod cannot hold it.
 BUS_MODULE := github.com/wrenchcore/sdk/runtime/bus
-DISRUPT_VERSION := v0.0.0-20261130174056-7efb92e5563e
+DISRUPT_VERSION := v0.0.0-20261201231013-157407bff962
 DISRUPT_MODULE := github.com/wrenchcore/disrupt@$(DISRUPT_VERSION)
 module_dir = $(shell $(GO) mod download $(1) && $(GO) list -m -f '{{.Dir}}' $(1))
 BUS := $(call module_dir,$(BUS_MODULE))
