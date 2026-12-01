@@ -20,6 +20,12 @@ CJSON ?= $(VENDOR)/cjson
 MPACK ?= $(VENDOR)/mpack
 MPACK_URL := https://github.com/ludocode/mpack/releases/download/v1.1.1/mpack-amalgamation-1.1.1.tar.gz
 MPACK_SRC := $(MPACK)/src/mpack
+# miniz 3.1.2 (https://github.com/richgel999/miniz, MIT), its release unpacked after its checksum is verified: the
+# plugin reads mods' packages, which are ZIPs, with it. Its header is included as a system one: its inline functions
+# trip -Werror's unused-function warning.
+MINIZ ?= $(VENDOR)/miniz
+MINIZ_URL := https://github.com/richgel999/miniz/releases/download/3.1.2/miniz-3.1.2.zip
+MINIZ_SHA256 := f0446d863f9c19926ad9483c523fdc42e42b8d4a6a431d27e09d49c79a140d9a
 # Ultimate ASI Loader 10.0.5 (MIT), pinned so a release always ships the same loader.
 UAL_URL ?= https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/v10.0.5/Ultimate-ASI-Loader-NoPDB_x64.zip
 UAL_LICENSE_URL ?= https://raw.githubusercontent.com/ThirteenAG/Ultimate-ASI-Loader/v10.0.5/license
@@ -37,7 +43,7 @@ DISRUPT := $(call module_dir,$(DISRUPT_MODULE))
 BUILD := build
 CFLAGS := -std=c11 -Wall -Wextra -Werror -O2
 VERSION := $(shell cat VERSION)
-SOURCES := native/launch.c native/plugin.c manifest/native/manifest.c $(DISRUPT)/native/fat.c
+SOURCES := native/launch.c native/plugin.c native/package.c manifest/native/manifest.c $(DISRUPT)/native/fat.c
 HEADERS := $(wildcard native/*.h manifest/native/*.h) $(BUS)/native/bus.h $(DISRUPT)/native/fat.h
 ASI := $(BUILD)/WDModManager.asi
 
@@ -45,7 +51,14 @@ ASI := $(BUILD)/WDModManager.asi
 
 all: $(ASI)
 
-deps: $(CJSON)/cJSON.h $(MPACK_SRC)/mpack.h
+deps: $(CJSON)/cJSON.h $(MPACK_SRC)/mpack.h $(MINIZ)/miniz.h
+
+$(MINIZ)/miniz.h:
+	rm -rf $(MINIZ) && mkdir -p $(MINIZ)
+	curl -fsSL -o $(MINIZ)/miniz.zip $(MINIZ_URL)
+	echo "$(MINIZ_SHA256)  $(MINIZ)/miniz.zip" | shasum -a 256 -c -
+	unzip -q $(MINIZ)/miniz.zip miniz.c miniz.h LICENSE -d $(MINIZ)
+	rm $(MINIZ)/miniz.zip
 
 $(CJSON)/cJSON.h:
 	rm -rf $(CJSON)
@@ -60,15 +73,20 @@ $(BUILD)/cjson.o: $(CJSON)/cJSON.c $(CJSON)/cJSON.h
 	@mkdir -p $(BUILD)
 	$(ZIG) cc -target x86_64-windows-gnu -O2 -w -c $(CJSON)/cJSON.c -o $@
 
+$(BUILD)/miniz.o: $(MINIZ)/miniz.c $(MINIZ)/miniz.h
+	@mkdir -p $(BUILD)
+	$(ZIG) cc -target x86_64-windows-gnu -O2 -w -c $(MINIZ)/miniz.c -o $@
+
 # The bus module's make lib, with its build and MPack redirected here: the module cache is read-only. The archive
 # holds MPack too.
 BUS_LIB := $(BUILD)/bus-client/bus.a
 $(BUS_LIB): $(BUS)/native/bus.c $(BUS)/native/bus_pipe.c $(BUS)/native/bus.h $(MPACK_SRC)/mpack.h
 	$(MAKE) -C $(BUS) lib BUILD=$(abspath $(BUILD)/bus-client) VENDOR=$(abspath $(VENDOR))
 
-$(ASI): $(SOURCES) $(HEADERS) $(BUILD)/cjson.o $(BUS_LIB) VERSION
+$(ASI): $(SOURCES) $(HEADERS) $(BUILD)/cjson.o $(BUILD)/miniz.o $(BUS_LIB) VERSION
 	$(ZIG) cc -target x86_64-windows-gnu $(CFLAGS) -shared -I. -I$(BUS) -I$(DISRUPT) -I$(CJSON) -I$(MPACK_SRC) \
-		-DWDMODMANAGER_VERSION='"$(VERSION)"' -o $@ $(SOURCES) $(BUILD)/cjson.o $(BUS_LIB) -luser32 -lversion
+		-isystem $(MINIZ) -DWDMODMANAGER_VERSION='"$(VERSION)"' -o $@ $(SOURCES) $(BUILD)/cjson.o $(BUILD)/miniz.o \
+		$(BUS_LIB) -luser32 -lversion
 
 $(BUILD)/native/cjson.o: $(CJSON)/cJSON.c $(CJSON)/cJSON.h
 	@mkdir -p $(BUILD)/native
@@ -79,14 +97,23 @@ $(BUILD)/manifest_test: manifest/native/tests/manifest_test.c manifest/native/ma
 	$(CC_NATIVE) $(CFLAGS) -I$(CJSON) -I. -fsanitize=address,undefined -o $@ manifest/native/tests/manifest_test.c \
 		manifest/native/manifest.c $(BUILD)/native/cjson.o
 
+$(BUILD)/native/miniz.o: $(MINIZ)/miniz.c $(MINIZ)/miniz.h
+	@mkdir -p $(BUILD)/native
+	$(CC_NATIVE) -O2 -w -fsanitize=address,undefined -c $(MINIZ)/miniz.c -o $@
+
+$(BUILD)/package_test: native/tests/package_test.c native/package.c native/package.h $(BUILD)/native/miniz.o
+	$(CC_NATIVE) $(CFLAGS) -isystem $(MINIZ) -I. -fsanitize=address,undefined -o $@ native/tests/package_test.c \
+		native/package.c $(BUILD)/native/miniz.o
+
 # The plugin itself runs only in the game; building it checks that its Windows code still compiles. The bus client and
 # the .fat reader are tested in their own repositories.
-test: $(ASI) $(BUILD)/manifest_test
+test: $(ASI) $(BUILD)/manifest_test $(BUILD)/package_test
 	test -z "$$(gofmt -l .)"
 	$(GO) vet ./...
 	GOOS=windows GOARCH=amd64 $(GO) vet ./...
 	$(GO) test -race ./...
 	$(BUILD)/manifest_test manifest/testdata/manifests.json
+	$(BUILD)/package_test
 
 # The plugin is read at launch: install with the game closed.
 dev: all
@@ -110,6 +137,7 @@ dist: all $(BUILD)/ual/dinput8.dll
 	{ echo "Watch Dogs Mod Manager"; echo; cat LICENSE; \
 	  echo; echo "cJSON, built into WDModManager.asi"; echo; cat $(CJSON)/LICENSE; \
 	  echo; echo "MPack, built into WDModManager.asi"; echo; cat $(MPACK)/LICENSE; \
+	  echo; echo "miniz, built into WDModManager.asi"; echo; cat $(MINIZ)/LICENSE; \
 	  echo; echo "Ultimate ASI Loader, dinput8.dll"; echo; cat $(BUILD)/ual/LICENSE; } > $(BUILD)/LICENSES.txt
 	cp $(ASI) $(BUILD)/ual/dinput8.dll $(BUILD)/dist/bin/
 	cp $(BUILD)/LICENSES.txt $(BUILD)/dist/WDModManager-LICENSES.txt

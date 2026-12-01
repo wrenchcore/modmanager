@@ -1,32 +1,41 @@
 /* WDModManager.asi, the mod manager: a plugin Ultimate ASI Loader (dinput8.dll) loads into Watch Dogs 2, which builds
-   the mods folder into one archive the game reads, runs the mods' programs and serves the modmanager service on the
-   bus. Windows only; built for Watch Dogs 2 on PC and refusing any other executable.
+   the mods folder into one archive the game reads and serves the list of mods on the bus, from which the SDK's host
+   runs the mods' code. Windows only; built for Watch Dogs 2 on PC and refusing any other executable.
+
+   A mod is one of, anywhere under mods\ (scan_mods):
+     package   <name>.wcmod (native/package.h): mod.json, the code mod.wasm, game files stored as game.fat and game.dat
+     archives  a folder holding <name>.fat with <name>.dat, as mods not made with the SDK come; its folders are not
+               searched further
+   A folder holding neither .fat files nor mod.json is searched for more mods. A folder with mod.json and no .fat is a
+   mod of the SDK before packages, whose program no longer runs: it is refused, as is every .exe of a mod.
 
    At launch, from InitializeASI at the game's entry point, before the engine opens an archive:
-     1. find the game by bin\WatchDogs2.exe; set WDMODMANAGER_GAME_DIR for the programs; open mods\modmanager.log
+     1. find the game by bin\WatchDogs2.exe; open mods\modmanager.log
      2. read the SDK's version from the version resource of its plugin, bin\WD2WrenchcoreSDK.asi, without loading it;
-        without it, mods with mod.json are refused
+        without it, packages with code are refused
      3. move a patch3 this manager did not write into mods\patch3_previous, where it loads as a mod
-     4. scan mods\<folder> in name order: ! in front or a file disabled turns a mod off; mod.json is read and checked
-        (manifest/native), then mods_order refuses broken dependencies and orders the rest
-     5. collect archives in load order, later wins: the SDK's bridge bin\WD2WrenchcoreSDK\game.fat first, then
-        game.fat of a mod with mod.json, or every <name>.fat with its <name>.dat of a folder without
+     4. scan the mods, sorted by their path: a ! in front of a file's or a folder's name, or a file disabled in an
+        archives folder, turns the mods there off; each package's mod.json is checked (manifest/native), then
+        mods_order refuses broken dependencies and orders the rest
+     5. collect archives in load order, later wins: the SDK's bridge bin\WD2WrenchcoreSDK\game.fat first, then each
+        package's game files, read in place inside it, or every <name>.fat with its <name>.dat of an archives folder
      6. build data_win64\patch3.fat and .dat from them with fat_merge (disrupt's native/fat.h), unless the
         fingerprint in patch3.modmanager, one line per archive, matches; with none, remove the slot
-     7. with the SDK: start each loading mod's <id>.exe, watch them every second (launch.h) and join the bus
-        (bus_start), serving modmanager
+     7. with the SDK: scan again every second (launch_watch) and join the bus (bus_start), serving modmanager and
+        publishing the mods on the topic modmanager whenever they change
 
    The game's files stay consistent if it stops at any step: the slot is written to .tmp files, the marker set to
    pending, the .dat swapped in, then the .fat; a failure after the .dat leaves no slot and the next launch builds it.
+   Game files change only at a launch; a package's code may come, go and change while the game runs.
 
    The service, msgpack bodies as package service reads them:
 
-     List        {}                                  the mods as the last scan saw them (take_snapshot)
-     SetEnabled  {"folder": string, "enabled": bool}  switch_mod, then the mods once the watcher ran a round
+     List        {}                                the mods as the last scan saw them (take_snapshot)
+     SetEnabled  {"path": string, "enabled": bool}  switch_mod, then the mods once the next scan ran
 
-   A mod is {"folder", "manifest" (left out without a readable mod.json), "enabled", "refused", "archive", "loaded",
-   "running"}. Logs: mods\modmanager.log for players, rewritten each launch; modmanager-bus.log in the SDK's folder for
-   the bus's steps. */
+   A mod is {"path" (from mods\, with \), "manifest" (left out without a readable mod.json), "enabled", "refused",
+   "archive", "loaded", "code", "order"}. The topic modmanager carries the same list. Logs: mods\modmanager.log for
+   players, rewritten each launch; modmanager-bus.log in the SDK's folder for the bus's steps. */
 
 #define WIN32_LEAN_AND_MEAN
 #define UNICODE
@@ -41,6 +50,7 @@
 #include "native/bus.h"
 #include "native/fat.h"
 #include "native/launch.h"
+#include "native/package.h"
 
 #ifndef WDMODMANAGER_VERSION
 #error "build with -DWDMODMANAGER_VERSION from VERSION"
@@ -48,7 +58,7 @@
 
 #define PATH_LEN 1024
 #define SDK_VERSION_LEN 32
-#define FINGERPRINT_HEADER "wdmodmanager 1\n"
+#define FINGERPRINT_HEADER "wdmodmanager 2\n"
 /* The marker while the slot is being written, so a crash midway still marks the slot as the manager's and forces a
    rebuild. */
 #define FINGERPRINT_PENDING "pending\n"
@@ -61,18 +71,21 @@
 /* Wrenchcore SDK's folder in bin, holding its Lua bridge in game.fat; its plugin, which carries its version, is
    <folder>.asi beside it. */
 #define SDK_FOLDER L"WD2WrenchcoreSDK"
+/* The topic the mods are published on whenever a scan finds them changed. */
+#define TOPIC "modmanager"
 
-/* A mod whose folder's name starts with ! is off, as is one whose folder holds DISABLED_FILE. */
+/* A file or folder whose name starts with ! is off, with every mod inside; so is an archives folder holding
+   DISABLED_FILE, which set_enabled writes to turn one off without renaming it. */
 #define OFF_PREFIX L'!'
-/* A mod's folder holding this file is off: its program stops at once, its archives leave at the next launch.
-   set_enabled writes it. */
 #define DISABLED_FILE L"disabled"
 /* Why scan_mods refuses a mod that is off; the service reports such a mod as off, not refused. */
 #define TURNED_OFF "turned off"
 
 typedef struct {
+    /* The index's and the .dat's file, the same one for a package, and where in it each lies. */
     wchar_t fat[PATH_LEN];
     wchar_t dat[PATH_LEN];
+    uint64_t fat_offset, fat_size, dat_offset, dat_size;
     char name[PATH_LEN];
     char line[PATH_LEN + 128];
 } mod_pair;
@@ -83,23 +96,32 @@ typedef struct {
     size_t capacity;
 } pair_list;
 
-/* A folder of mods; manifest is filled when node.manifest points at it. */
+typedef enum { MOD_PACKAGE, MOD_ARCHIVES, MOD_BEFORE_PACKAGES } mod_kind;
+
+/* One mod; manifest is filled when node.manifest points at it. */
 typedef struct {
-    wchar_t name[PATH_LEN];
-    char name_utf8[PATH_LEN];
+    /* From mods\, with \. */
+    wchar_t path[PATH_LEN];
+    char path_utf8[PATH_LEN];
+    mod_kind kind;
+    int off;
     int has_manifest;
     manifest manifest;
-    /* What collect_pairs found: the archives it took, and what the player should know about the folder. */
+    /* A package's layout, from package_read. */
+    int has_code, has_game;
+    uint64_t fat_offset, fat_size, dat_offset, dat_size;
+    /* What collect_pairs found: the archives it took, and what the player should know about the mod. */
     size_t archives;
     char note[MANIFEST_REASON_LEN];
-} mod_folder;
+} mod_entry;
 
-/* Every folder of mods, sorted by name, and the indices of those that load, in load order. */
+/* Every mod, sorted by path, and the indices of those that load, in load order. */
 typedef struct {
-    mod_folder *folders;
+    mod_entry *mods;
     mod_node *nodes;
     size_t *order;
     size_t count;
+    size_t capacity;
     size_t loaded;
 } mod_set;
 
@@ -114,8 +136,8 @@ static char manager_name[PATH_LEN];
 static char sdk_version[SDK_VERSION_LEN];
 /* The slot's files in data_win64, and the marker holding the fingerprint of what was built into it. */
 static wchar_t slot_fat[PATH_LEN], slot_dat[PATH_LEN], marker[PATH_LEN];
-/* The folders whose archives went into this launch's slot. */
-static wchar_t **loaded_folders;
+/* The mods whose game files went into this launch's slot, by path. */
+static wchar_t **loaded_mods;
 static size_t loaded_count;
 /* The mods as the last scan found them, msgpack of the service's answer to List; under snapshot_lock. */
 static char *snapshot;
@@ -183,7 +205,6 @@ static void report_error(const char *reason) {
     if (MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, 2048)) MessageBoxW(NULL, wide, title, MB_OK | MB_ICONWARNING);
 }
 
-
 static int is_dir(const wchar_t *path) {
     DWORD attrs = GetFileAttributesW(path);
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY);
@@ -223,11 +244,11 @@ static size_t list_sorted(const wchar_t *dir, const wchar_t *pattern, int want_d
     return count;
 }
 
-/* Whether a name list_sorted gave for *.fat really ends in .fat: the pattern also matches the 8.3 short name of a
-   file such as x.fatbak. */
-static int is_fat_name(const wchar_t *name) {
-    size_t len = wcslen(name);
-    return len >= 4 && _wcsicmp(name + len - 4, L".fat") == 0;
+/* Whether name really ends in ext: a pattern such as *.fat also matches the 8.3 short name of a file such as
+   x.fatbak. */
+static int ends_with(const wchar_t *name, const wchar_t *ext) {
+    size_t len = wcslen(name), ext_len = wcslen(ext);
+    return len >= ext_len && _wcsicmp(name + len - ext_len, ext) == 0;
 }
 
 static void free_names(wchar_t **names, size_t count) {
@@ -243,18 +264,13 @@ static int stat_file(const wchar_t *path, uint64_t *size, uint64_t *mtime) {
     return 0;
 }
 
-/* Adds fat and its matching .dat as one source, named by relative in errors and the fingerprint. Returns 0, or -1
-   with why in err. */
-static int add_pair(pair_list *pairs, const wchar_t *fat, const wchar_t *relative, char *err, size_t errlen) {
-    mod_pair p;
-    wcscpy(p.fat, fat);
-    wcscpy(p.dat, p.fat);
-    wcscpy(p.dat + wcslen(p.dat) - 3, L"dat");
+/* Adds p, its files and spans filled, as one source named by relative in errors and the fingerprint, which holds each
+   file's size and time. Returns 0, or -1 with why in err. */
+static int add_pair(pair_list *pairs, mod_pair p, const wchar_t *relative, char *err, size_t errlen) {
     to_utf8(relative, p.name, PATH_LEN);
-
     uint64_t fat_size, fat_time, dat_size, dat_time;
     if (stat_file(p.fat, &fat_size, &fat_time) || stat_file(p.dat, &dat_size, &dat_time)) {
-        snprintf(err, errlen, "%.200s has no .dat file of the same name beside it", p.name);
+        snprintf(err, errlen, "%.200s cannot be read", p.name);
         return -1;
     }
     snprintf(p.line, sizeof p.line, "%s\t%llu\t%llu\t%llu\t%llu\n", p.name, (unsigned long long)fat_size,
@@ -271,6 +287,22 @@ static int add_pair(pair_list *pairs, const wchar_t *fat, const wchar_t *relativ
     }
     pairs->items[pairs->count++] = p;
     return 0;
+}
+
+/* Adds fat and the .dat of the same name beside it, each a whole file. */
+static int add_archive(pair_list *pairs, const wchar_t *fat, const wchar_t *relative, char *err, size_t errlen) {
+    mod_pair p = {0};
+    uint64_t time;
+    wcscpy(p.fat, fat);
+    wcscpy(p.dat, fat);
+    wcscpy(p.dat + wcslen(p.dat) - 3, L"dat");
+    if (stat_file(p.fat, &p.fat_size, &time) || stat_file(p.dat, &p.dat_size, &time)) {
+        char name[PATH_LEN];
+        to_utf8(relative, name, PATH_LEN);
+        snprintf(err, errlen, "%.200s has no .dat file of the same name beside it", name);
+        return -1;
+    }
+    return add_pair(pairs, p, relative, err, errlen);
 }
 
 static char *read_text(const wchar_t *path) {
@@ -296,9 +328,9 @@ static int write_text(const wchar_t *path, const char *text) {
     return fclose(f) == 0 && ok ? 0 : -1;
 }
 
-/* What the last scan refused, one "<folder>\t<reason>\n" each, so the scans the program watcher runs every second
-   log only a refusal that is new. The first scan's go into the launch's report instead. Turning a mod off is logged
-   where it happens. */
+/* What the last scan refused, one "<path>\t<reason>\n" each, so the scans the watcher runs every second log only a
+   refusal that is new. The first scan's go into the launch's report instead. Turning a mod off is logged where it
+   happens. */
 static char *last_refusals;
 
 /* Whether text holds line as one of its whole lines. */
@@ -329,136 +361,207 @@ static void report_refusals(const mod_set *set) {
     last_refusals = text;
 }
 
-static int turned_off(const wchar_t *folder) {
-    wchar_t path[PATH_LEN];
-    swprintf(path, PATH_LEN, L"%ls\\%ls\\%ls", mods_dir, folder, DISABLED_FILE);
-    return folder[0] == OFF_PREFIX || exists(path);
+/* Adds a mod at path, from mods\, unless memory runs out. */
+static void add_mod(mod_set *set, const wchar_t *path, mod_kind kind, int off) {
+    if (set->count == set->capacity) {
+        size_t capacity = set->capacity ? set->capacity * 2 : 16;
+        mod_entry *grown = realloc(set->mods, capacity * sizeof *set->mods);
+        if (!grown) return;
+        set->mods = grown;
+        set->capacity = capacity;
+    }
+    mod_entry *mod = &set->mods[set->count++];
+    memset(mod, 0, sizeof *mod);
+    wcsncpy(mod->path, path, PATH_LEN - 1);
+    to_utf8(mod->path, mod->path_utf8, PATH_LEN);
+    mod->kind = kind;
+    mod->off = off;
 }
 
-/* Reads every mods\<folder> with its mod.json, refuses the mods that cannot load and orders the rest. */
-static void scan_mods(mod_set *set) {
+/* Whether the folder at full holds a <name>.fat. */
+static int holds_archives(const wchar_t *full) {
+    wchar_t **fats;
+    size_t count = list_sorted(full, L"*.fat", 0, &fats);
+    int found = 0;
+    for (size_t i = 0; i < count && !found; i++) found = ends_with(fats[i], L".fat");
+    free_names(fats, count);
+    return found;
+}
+
+/* Finds the mods in mods\<relative>, which is off when off is set; relative is empty for mods\ itself. */
+static void find_mods(mod_set *set, const wchar_t *relative, int off) {
+    wchar_t dir[PATH_LEN];
+    if (relative[0])
+        swprintf(dir, PATH_LEN, L"%ls\\%ls", mods_dir, relative);
+    else
+        wcscpy(dir, mods_dir);
+
     wchar_t **names;
-    size_t count = list_sorted(mods_dir, L"*", 1, &names);
-    *set = (mod_set){0};
-    set->folders = calloc(count + 1, sizeof *set->folders);
-    set->nodes = calloc(count + 1, sizeof *set->nodes);
-    set->order = calloc(count + 1, sizeof *set->order);
-    if (!set->folders || !set->nodes || !set->order) {
-        log_line("ERROR: the mods folder could not be read: out of memory");
-        free_names(names, count);
-        return;
-    }
-    set->count = count;
+    size_t count = list_sorted(dir, L"*" PACKAGE_EXT, 0, &names);
     for (size_t i = 0; i < count; i++) {
-        mod_folder *folder = &set->folders[i];
-        mod_node *node = &set->nodes[i];
-        wcsncpy(folder->name, names[i], PATH_LEN - 1);
-        to_utf8(folder->name, folder->name_utf8, PATH_LEN);
-        node->folder = folder->name_utf8;
+        if (!ends_with(names[i], L"" PACKAGE_EXT)) continue;
         wchar_t path[PATH_LEN];
-        if (turned_off(folder->name)) snprintf(node->refused, MANIFEST_REASON_LEN, TURNED_OFF);
-        swprintf(path, PATH_LEN, L"%ls\\%ls\\mod.json", mods_dir, folder->name);
-        if (!exists(path)) continue;
-        folder->has_manifest = 1;
-        char *text = read_text(path);
-        char err[MANIFEST_REASON_LEN];
-        /* A mod turned off stays reported as off, whatever its mod.json holds. */
-        int off = node->refused[0] != 0;
-        if (!text) {
-            if (!off) snprintf(node->refused, MANIFEST_REASON_LEN, "mod.json cannot be read");
-        } else if (manifest_parse(text, &folder->manifest, err, sizeof err)) {
-            if (!off) snprintf(node->refused, MANIFEST_REASON_LEN, "mod.json: %.200s", err);
-        } else {
-            node->manifest = &folder->manifest;
-            if (node->refused[0])
-                ;
-            else if (!sdk_version[0])
-                snprintf(node->refused, MANIFEST_REASON_LEN, "needs Wrenchcore SDK %s, which is not installed",
-                         folder->manifest.sdk);
-            else if (manifest_compatible(folder->manifest.sdk, sdk_version, err, sizeof err))
-                snprintf(node->refused, MANIFEST_REASON_LEN, "mod.json: %.200s", err);
-        }
-        free(text);
+        swprintf(path, PATH_LEN, relative[0] ? L"%ls\\%ls" : L"%ls%ls", relative, names[i]);
+        add_mod(set, path, MOD_PACKAGE, off || names[i][0] == OFF_PREFIX);
     }
     free_names(names, count);
-    set->loaded = mods_order(set->nodes, count, set->order);
+
+    count = list_sorted(dir, L"*", 1, &names);
+    for (size_t i = 0; i < count; i++) {
+        wchar_t path[PATH_LEN], full[PATH_LEN], disabled[PATH_LEN], manifest_path[PATH_LEN];
+        swprintf(path, PATH_LEN, relative[0] ? L"%ls\\%ls" : L"%ls%ls", relative, names[i]);
+        swprintf(full, PATH_LEN, L"%ls\\%ls", dir, names[i]);
+        swprintf(disabled, PATH_LEN, L"%ls\\%ls", full, DISABLED_FILE);
+        swprintf(manifest_path, PATH_LEN, L"%ls\\mod.json", full);
+        int folder_off = off || names[i][0] == OFF_PREFIX;
+        if (holds_archives(full))
+            add_mod(set, path, MOD_ARCHIVES, folder_off || exists(disabled));
+        else if (exists(manifest_path))
+            add_mod(set, path, MOD_BEFORE_PACKAGES, folder_off);
+        else
+            find_mods(set, path, folder_off);
+    }
+    free_names(names, count);
+}
+
+static int by_path(const void *a, const void *b) {
+    return _wcsicmp(((const mod_entry *)a)->path, ((const mod_entry *)b)->path);
+}
+
+/* Reads the package of mod into it and sets why it does not load in node. */
+static void read_package(mod_entry *mod, mod_node *node) {
+    wchar_t full[PATH_LEN];
+    swprintf(full, PATH_LEN, L"%ls\\%ls", mods_dir, mod->path);
+    uint64_t size, time;
+    FILE *f = stat_file(full, &size, &time) ? NULL : _wfopen(full, L"rb");
+    package p;
+    char err[MANIFEST_REASON_LEN];
+    /* A mod turned off stays reported as off, whatever its package holds. */
+    int off = node->refused[0] != 0;
+    if (!f) {
+        if (!off) snprintf(node->refused, MANIFEST_REASON_LEN, "the package cannot be read");
+        return;
+    }
+    int rc = package_read(f, size, &p, err, sizeof err);
+    fclose(f);
+    if (rc) {
+        if (!off) snprintf(node->refused, MANIFEST_REASON_LEN, "%.200s", err);
+        return;
+    }
+    mod->has_manifest = 1;
+    mod->has_code = p.has_code;
+    mod->has_game = p.has_game;
+    mod->fat_offset = p.fat_offset;
+    mod->fat_size = p.fat_size;
+    mod->dat_offset = p.dat_offset;
+    mod->dat_size = p.dat_size;
+    if (manifest_parse(p.manifest, &mod->manifest, err, sizeof err)) {
+        if (!off) snprintf(node->refused, MANIFEST_REASON_LEN, "mod.json: %.200s", err);
+    } else {
+        node->manifest = &mod->manifest;
+        /* Game files alone need no SDK: only code runs on it. */
+        if (off || !mod->has_code)
+            ;
+        else if (!sdk_version[0])
+            snprintf(node->refused, MANIFEST_REASON_LEN, "needs Wrenchcore SDK %s, which is not installed",
+                     mod->manifest.sdk);
+        else if (manifest_compatible(mod->manifest.sdk, sdk_version, err, sizeof err))
+            snprintf(node->refused, MANIFEST_REASON_LEN, "mod.json: %.200s", err);
+    }
+    package_free(&p);
+}
+
+/* Finds every mod under mods\, reads each package, refuses the mods that cannot load and orders the rest. */
+static void scan_mods(mod_set *set) {
+    *set = (mod_set){0};
+    find_mods(set, L"", 0);
+    if (set->count) qsort(set->mods, set->count, sizeof *set->mods, by_path);
+    set->nodes = calloc(set->count + 1, sizeof *set->nodes);
+    set->order = calloc(set->count + 1, sizeof *set->order);
+    if (!set->nodes || !set->order) {
+        log_line("ERROR: the mods folder could not be read: out of memory");
+        set->count = 0;
+        return;
+    }
+    for (size_t i = 0; i < set->count; i++) {
+        mod_entry *mod = &set->mods[i];
+        mod_node *node = &set->nodes[i];
+        node->folder = mod->path_utf8;
+        if (mod->off) snprintf(node->refused, MANIFEST_REASON_LEN, TURNED_OFF);
+        if (mod->kind == MOD_PACKAGE)
+            read_package(mod, node);
+        else if (mod->kind == MOD_BEFORE_PACKAGES && !mod->off)
+            snprintf(node->refused, MANIFEST_REASON_LEN,
+                     "a mod of an older Wrenchcore SDK, a folder with mod.json; mods made with the SDK are .wcmod "
+                     "packages now");
+    }
+    set->loaded = mods_order(set->nodes, set->count, set->order);
     report_refusals(set);
 }
 
 static void free_mods(mod_set *set) {
     for (size_t i = 0; i < set->count; i++)
-        if (set->nodes[i].manifest) manifest_free(&set->folders[i].manifest);
-    free(set->folders);
+        if (set->nodes[i].manifest) manifest_free(&set->mods[i].manifest);
+    free(set->mods);
     free(set->nodes);
     free(set->order);
 }
 
-/* In load order, later wins: a mod with mod.json gives its game.fat; a folder without, such as a third-party archive
-   mod or patch3_previous, gives every <name>.fat with a matching <name>.dat. */
+/* In load order, later wins: a package gives its game files, read inside it; an archives folder, such as a
+   third-party archive mod or patch3_previous, gives every <name>.fat with a matching <name>.dat. */
 static void collect_pairs(mod_set *set, pair_list *pairs) {
     for (size_t k = 0; k < set->loaded; k++) {
-        mod_folder *mod = &set->folders[set->order[k]];
-        wchar_t folder[PATH_LEN];
-        swprintf(folder, PATH_LEN, L"%ls\\%ls", mods_dir, mod->name);
+        mod_entry *mod = &set->mods[set->order[k]];
+        wchar_t full[PATH_LEN];
+        swprintf(full, PATH_LEN, L"%ls\\%ls", mods_dir, mod->path);
         size_t pairs_before = pairs->count;
         char err[MANIFEST_REASON_LEN];
-        if (mod->has_manifest) {
-            wchar_t fat[PATH_LEN], relative[PATH_LEN];
-            swprintf(fat, PATH_LEN, L"%ls\\game.fat", folder);
-            swprintf(relative, PATH_LEN, L"%ls\\game.fat", mod->name);
-            if (exists(fat) && add_pair(pairs, fat, relative, err, sizeof err))
-                snprintf(mod->note, sizeof mod->note, "%s", err);
-        } else {
+        if (mod->kind == MOD_PACKAGE && mod->has_game) {
+            mod_pair p = {0};
+            wcscpy(p.fat, full);
+            wcscpy(p.dat, full);
+            p.fat_offset = mod->fat_offset;
+            p.fat_size = mod->fat_size;
+            p.dat_offset = mod->dat_offset;
+            p.dat_size = mod->dat_size;
+            if (add_pair(pairs, p, mod->path, err, sizeof err)) snprintf(mod->note, sizeof mod->note, "%s", err);
+        } else if (mod->kind == MOD_ARCHIVES) {
             wchar_t **fats;
-            size_t fat_count = list_sorted(folder, L"*.fat", 0, &fats);
+            size_t fat_count = list_sorted(full, L"*.fat", 0, &fats);
             wchar_t **programs;
-            size_t program_count = list_sorted(folder, L"*.exe", 0, &programs);
+            size_t program_count = list_sorted(full, L"*.exe", 0, &programs);
             free_names(programs, program_count);
-            if (!fat_count)
-                snprintf(mod->note, sizeof mod->note, "no .fat archive and no mod.json inside");
-            else if (program_count)
-                snprintf(mod->note, sizeof mod->note, "its .exe does not run: a program needs mod.json");
+            if (program_count)
+                snprintf(mod->note, sizeof mod->note, "its .exe does not run: mods run only as .wcmod packages");
             for (size_t i = 0; i < fat_count; i++) {
-                if (!is_fat_name(fats[i])) continue;
+                if (!ends_with(fats[i], L".fat")) continue;
                 wchar_t fat[PATH_LEN], relative[PATH_LEN];
-                swprintf(fat, PATH_LEN, L"%ls\\%ls", folder, fats[i]);
-                swprintf(relative, PATH_LEN, L"%ls\\%ls", mod->name, fats[i]);
-                if (add_pair(pairs, fat, relative, err, sizeof err)) snprintf(mod->note, sizeof mod->note, "%s", err);
+                swprintf(fat, PATH_LEN, L"%ls\\%ls", full, fats[i]);
+                swprintf(relative, PATH_LEN, L"%ls\\%ls", mod->path, fats[i]);
+                if (add_archive(pairs, fat, relative, err, sizeof err))
+                    snprintf(mod->note, sizeof mod->note, "%s", err);
             }
             free_names(fats, fat_count);
         }
         mod->archives = pairs->count - pairs_before;
         if (pairs->count > pairs_before) {
-            wchar_t **grown = realloc(loaded_folders, (loaded_count + 1) * sizeof *loaded_folders);
-            wchar_t *name = grown ? _wcsdup(mod->name) : NULL;
-            if (grown) loaded_folders = grown;
-            if (name) loaded_folders[loaded_count++] = name;
+            wchar_t **grown = realloc(loaded_mods, (loaded_count + 1) * sizeof *loaded_mods);
+            wchar_t *path = grown ? _wcsdup(mod->path) : NULL;
+            if (grown) loaded_mods = grown;
+            if (path) loaded_mods[loaded_count++] = path;
         }
     }
 }
 
-static int archive_loaded(const wchar_t *folder) {
+static int archive_loaded(const wchar_t *path) {
     for (size_t i = 0; i < loaded_count; i++)
-        if (_wcsicmp(loaded_folders[i], folder) == 0) return 1;
+        if (_wcsicmp(loaded_mods[i], path) == 0) return 1;
     return 0;
 }
 
-/* Whether mods\<folder> brings game files: game.fat for a mod with mod.json, any .fat for one without. */
-static int has_archive_folder(const wchar_t *folder) {
-    wchar_t pattern[PATH_LEN];
-    swprintf(pattern, PATH_LEN, L"%ls\\%ls\\mod.json", mods_dir, folder);
-    int has_manifest = exists(pattern);
-    if (has_manifest) {
-        swprintf(pattern, PATH_LEN, L"%ls\\%ls\\game.fat", mods_dir, folder);
-        return exists(pattern);
-    }
-    swprintf(pattern, PATH_LEN, L"%ls\\%ls", mods_dir, folder);
-    wchar_t **fats;
-    size_t count = list_sorted(pattern, L"*.fat", 0, &fats);
-    int found = 0;
-    for (size_t i = 0; i < count && !found; i++) found = is_fat_name(fats[i]);
-    free_names(fats, count);
-    return found;
+/* Whether mod brings game files. */
+static int has_archive(const mod_entry *mod) {
+    return mod->kind == MOD_ARCHIVES || (mod->kind == MOD_PACKAGE && mod->has_game);
 }
 
 /* Writes m as service.Mod's manifest field, manifest.Manifest. */
@@ -484,94 +587,110 @@ static void write_bool(mpack_writer_t *w, const char *key, int value) {
     mpack_write_bool(w, value != 0);
 }
 
-static int program_of(const mod_folder *mod, const mod_node *node, wchar_t *folder, wchar_t *program);
-
-/* Replaces the snapshot with what set holds, as the list of service.Mod the service answers List with. Runs where
-   launch_programs does: once on the starting thread, then on the watcher's, which launch_running needs. */
-static void take_snapshot(const mod_set *set) {
+/* Replaces the snapshot with what set holds, as the list of service.Mod the service answers List with, and returns
+   whether it changed. Runs on the starting thread once, then on the watcher's. */
+static int take_snapshot(const mod_set *set) {
+    size_t *position = calloc(set->count + 1, sizeof *position);
+    if (!position) {
+        log_line("ERROR: the list of mods could not be written: out of memory");
+        return 0;
+    }
+    for (size_t k = 0; k < set->loaded; k++) position[set->order[k]] = k + 1;
     char *data = NULL;
     size_t size = 0;
     mpack_writer_t w;
     mpack_writer_init_growable(&w, &data, &size);
     mpack_start_array(&w, (uint32_t)set->count);
     for (size_t i = 0; i < set->count; i++) {
-        const mod_folder *folder = &set->folders[i];
+        const mod_entry *mod = &set->mods[i];
         const mod_node *node = &set->nodes[i];
-        wchar_t path[PATH_LEN], program[MANIFEST_ID_MAX + 5], exe[PATH_LEN];
-        int enabled = !turned_off(folder->name);
-        int running = 0;
-        if (!program_of(folder, node, path, program)) {
-            swprintf(exe, PATH_LEN, L"%ls\\%ls", path, program);
-            running = launch_running(exe);
-        }
-        mpack_start_map(&w, node->manifest ? 7 : 6);
-        mpack_write_cstr(&w, "folder");
-        mpack_write_cstr(&w, folder->name_utf8);
+        mpack_start_map(&w, node->manifest ? 8 : 7);
+        mpack_write_cstr(&w, "path");
+        mpack_write_cstr(&w, mod->path_utf8);
         if (node->manifest) {
             mpack_write_cstr(&w, "manifest");
             write_manifest(&w, node->manifest);
         }
-        write_bool(&w, "enabled", enabled);
+        write_bool(&w, "enabled", !mod->off);
         mpack_write_cstr(&w, "refused");
         mpack_write_cstr(&w, strcmp(node->refused, TURNED_OFF) == 0 ? "" : node->refused);
-        write_bool(&w, "archive", has_archive_folder(folder->name));
-        write_bool(&w, "loaded", archive_loaded(folder->name));
-        write_bool(&w, "running", running);
+        write_bool(&w, "archive", has_archive(mod));
+        write_bool(&w, "loaded", archive_loaded(mod->path));
+        write_bool(&w, "code", mod->has_code);
+        mpack_write_cstr(&w, "order");
+        mpack_write_uint(&w, position[i]);
         mpack_finish_map(&w);
     }
     mpack_finish_array(&w);
+    free(position);
     if (mpack_writer_destroy(&w) != mpack_ok) {
-        log_line("ERROR: the list of mods for the in-game menu could not be written");
-        return;
+        log_line("ERROR: the list of mods could not be written");
+        return 0;
     }
     AcquireSRWLockExclusive(&snapshot_lock);
+    int changed = !snapshot || snapshot_len != size || memcmp(snapshot, data, size) != 0;
     free(snapshot);
     snapshot = data;
     snapshot_len = size;
     ReleaseSRWLockExclusive(&snapshot_lock);
+    return changed;
 }
 
-/* Calls come in on several bus workers at once; one switch at a time, so two calls never rename the same folder. */
+/* Calls come in on several bus workers at once; one switch at a time, so two calls never rename the same mod. */
 static SRWLOCK switch_lock = SRWLOCK_INIT;
 
-/* Turns a mod off by its file disabled, which keeps the choice across launches, or on by removing the ! in front of
-   its folder's name and then that file. */
-static int switch_mod(const char *folder_utf8, int on, char *err, size_t errlen) {
-    wchar_t folder[PATH_LEN];
-    if (!folder_utf8[0] || folder_utf8[0] == '.' || strpbrk(folder_utf8, "\\/:") ||
-        !MultiByteToWideChar(CP_UTF8, 0, folder_utf8, -1, folder, PATH_LEN)) {
-        snprintf(err, errlen, "%.200s is not a folder of the mods folder", folder_utf8);
-        return -1;
-    }
+/* Turns the mod at path off or on. A package is renamed with or without the ! in front of its name; an archives
+   folder is turned off by its file disabled, which keeps its name, and on by removing that file and a ! in front of
+   its name. A mod inside a folder that is off cannot be turned on by itself. */
+static int switch_mod(const char *path_utf8, int on, char *err, size_t errlen) {
     wchar_t path[PATH_LEN];
-    swprintf(path, PATH_LEN, L"%ls\\%ls", mods_dir, folder);
-    if (!is_dir(path)) {
-        snprintf(err, errlen, "no mod in %.200s", folder_utf8);
+    if (!path_utf8[0] || strstr(path_utf8, "..") || strpbrk(path_utf8, ":/") || path_utf8[0] == '\\' ||
+        !MultiByteToWideChar(CP_UTF8, 0, path_utf8, -1, path, PATH_LEN)) {
+        snprintf(err, errlen, "%.200s is not a mod of the mods folder", path_utf8);
         return -1;
     }
-    if (on && folder[0] == OFF_PREFIX && folder[1]) {
-        wchar_t to[PATH_LEN];
-        swprintf(to, PATH_LEN, L"%ls\\%ls", mods_dir, folder + 1);
-        if (!MoveFileW(path, to)) {
-            snprintf(err, errlen, "cannot turn %.200s on: renaming it failed (error %lu)", folder_utf8, GetLastError());
+    wchar_t full[PATH_LEN];
+    swprintf(full, PATH_LEN, L"%ls\\%ls", mods_dir, path);
+    int package = ends_with(path, L"" PACKAGE_EXT);
+    if (package ? !exists(full) || is_dir(full) : !is_dir(full)) {
+        snprintf(err, errlen, "no mod at %.200s", path_utf8);
+        return -1;
+    }
+    wchar_t *name = wcsrchr(path, L'\\');
+    name = name ? name + 1 : path;
+    for (const wchar_t *part = path; part < name; part = wcschr(part, L'\\') + 1) {
+        if (on && *part == OFF_PREFIX) {
+            snprintf(err, errlen, "cannot turn %.200s on: it lies in a folder turned off; turn that folder on",
+                     path_utf8);
             return -1;
         }
-        memmove(folder, folder + 1, wcslen(folder) * sizeof *folder);
     }
-    swprintf(path, PATH_LEN, L"%ls\\%ls\\%ls", mods_dir, folder, DISABLED_FILE);
-    if (on ? !DeleteFileW(path) && GetLastError() != ERROR_FILE_NOT_FOUND : write_text(path, "") != 0) {
-        snprintf(err, errlen, "cannot turn %.200s %s (error %lu)", folder_utf8, on ? "on" : "off", GetLastError());
+
+    wchar_t renamed[PATH_LEN];
+    swprintf(renamed, PATH_LEN, L"%ls\\%.*ls%ls%ls", mods_dir, (int)(name - path), path,
+             on ? L"" : L"!", name[0] == OFF_PREFIX ? name + 1 : name);
+    int rename = package ? (on ? name[0] == OFF_PREFIX : name[0] != OFF_PREFIX) : on && name[0] == OFF_PREFIX;
+    if (rename && !MoveFileW(full, renamed)) {
+        snprintf(err, errlen, "cannot turn %.200s %s: renaming it failed (error %lu)", path_utf8, on ? "on" : "off",
+                 GetLastError());
         return -1;
     }
-    log_line("%s turned %s%s", folder_utf8, on ? "on" : "off",
-             has_archive_folder(folder) ? "; its game files change at the next launch" : "");
+    if (!package) {
+        wchar_t disabled[PATH_LEN];
+        swprintf(disabled, PATH_LEN, L"%ls\\%ls", rename ? renamed : full, DISABLED_FILE);
+        if (on ? !DeleteFileW(disabled) && GetLastError() != ERROR_FILE_NOT_FOUND : write_text(disabled, "") != 0) {
+            snprintf(err, errlen, "cannot turn %.200s %s (error %lu)", path_utf8, on ? "on" : "off", GetLastError());
+            return -1;
+        }
+    }
+    log_line("%s turned %s; its game files, if any, change at the next launch", path_utf8, on ? "on" : "off");
     return 0;
 }
 
-/* Switches a mod and returns once the watcher started or stopped its program. */
-static int set_enabled(const char *folder_utf8, int on, char *err, size_t errlen) {
+/* Switches a mod and returns once a scan that began after the switch ran. */
+static int set_enabled(const char *path_utf8, int on, char *err, size_t errlen) {
     AcquireSRWLockExclusive(&switch_lock);
-    int rc = switch_mod(folder_utf8, on, err, errlen);
+    int rc = switch_mod(path_utf8, on, err, errlen);
     ReleaseSRWLockExclusive(&switch_lock);
     if (!rc) launch_rescan_now();
     return rc;
@@ -587,20 +706,20 @@ static void write_snapshot(mpack_writer_t *result) {
 }
 
 /* The service modmanager on the bus, which the Go package service calls: List, and SetEnabled with
-   {"folder", "enabled"}; both answer the mods as List does. */
+   {"path", "enabled"}; both answer the mods as List does. */
 static int serve_modmanager(const char *caller, const char *method, mpack_node_t args, mpack_writer_t *result,
                             char *err, size_t errlen) {
     (void)caller;
     if (strcmp(method, "SetEnabled") == 0) {
-        char folder[PATH_LEN];
-        mpack_node_t name = mpack_node_map_cstr_optional(args, "folder");
+        char path[PATH_LEN];
+        mpack_node_t name = mpack_node_map_cstr_optional(args, "path");
         mpack_node_t on = mpack_node_map_cstr_optional(args, "enabled");
         if (mpack_node_type(name) != mpack_type_str || mpack_node_type(on) != mpack_type_bool) {
-            snprintf(err, errlen, "SetEnabled takes a string folder and a bool enabled");
+            snprintf(err, errlen, "SetEnabled takes a string path and a bool enabled");
             return -1;
         }
-        mpack_node_copy_utf8_cstr(name, folder, sizeof folder);
-        if (set_enabled(folder, mpack_node_bool(on), err, errlen)) return -1;
+        mpack_node_copy_utf8_cstr(name, path, sizeof path);
+        if (set_enabled(path, mpack_node_bool(on), err, errlen)) return -1;
     } else if (strcmp(method, "List") != 0) {
         snprintf(err, errlen, "modmanager has no method %.64s", method);
         return -1;
@@ -643,11 +762,12 @@ static int merge_mods(const pair_list *pairs, FILE *out_fat, FILE *out_dat, char
         return -1;
     }
     for (size_t i = 0; i < pairs->count; i++) {
-        sources[i].name = pairs->items[i].name;
-        sources[i].fat = _wfopen(pairs->items[i].fat, L"rb");
-        sources[i].dat = _wfopen(pairs->items[i].dat, L"rb");
-        if (!sources[i].fat || !sources[i].dat) {
-            snprintf(err, errlen, "%s: cannot open the file", pairs->items[i].name);
+        const mod_pair *p = &pairs->items[i];
+        sources[i].name = p->name;
+        sources[i].fat = (fat_span){_wfopen(p->fat, L"rb"), p->fat_offset, p->fat_size};
+        sources[i].dat = (fat_span){_wfopen(p->dat, L"rb"), p->dat_offset, p->dat_size};
+        if (!sources[i].fat.file || !sources[i].dat.file) {
+            snprintf(err, errlen, "%s: cannot open the file", p->name);
             goto done;
         }
     }
@@ -659,8 +779,8 @@ static int merge_mods(const pair_list *pairs, FILE *out_fat, FILE *out_dat, char
     rc = 0;
 done:
     for (size_t i = 0; i < pairs->count; i++) {
-        if (sources[i].fat) fclose(sources[i].fat);
-        if (sources[i].dat) fclose(sources[i].dat);
+        if (sources[i].fat.file) fclose(sources[i].fat.file);
+        if (sources[i].dat.file) fclose(sources[i].dat.file);
     }
     free(sources);
     return rc;
@@ -735,70 +855,17 @@ static void update_slot(const pair_list *pairs) {
     free(previous);
 }
 
-/* The program's name as the log shows it, without .exe. */
-static void program_name(const wchar_t *program, char *name) {
-    wchar_t stem[PATH_LEN];
-    swprintf(stem, PATH_LEN, L"%.*ls", (int)(wcslen(program) - 4), program);
-    to_utf8(stem, name, PATH_LEN);
-}
-
-/* Starts folder\program with its output in <program without .exe>.log next to it. */
-static void launch_one(const wchar_t *folder, const wchar_t *program) {
-    wchar_t exe[PATH_LEN], log_path[PATH_LEN];
-    swprintf(exe, PATH_LEN, L"%ls\\%ls", folder, program);
-    swprintf(log_path, PATH_LEN, L"%ls\\%.*ls.log", folder, (int)(wcslen(program) - 4), program);
-    char name[PATH_LEN];
-    program_name(program, name);
-    int rc = launch_program(exe, folder, log_path);
-    if (rc < 0)
-        log_line("ERROR: %s could not start (Windows error %lu)", name, GetLastError());
-    else if (rc == 0)
-        log_line("%s started", name);
-}
-
-/* Writes the folder and the program <id>.exe of a mod with a readable mod.json; returns -1 for any other. */
-static int program_of(const mod_folder *mod, const mod_node *node, wchar_t *folder, wchar_t *program) {
-    if (!node->manifest) return -1;
-    swprintf(folder, PATH_LEN, L"%ls\\%ls", mods_dir, mod->name);
-    if (!MultiByteToWideChar(CP_UTF8, 0, mod->manifest.id, -1, program, MANIFEST_ID_MAX + 1)) return -1;
-    wcscat(program, L".exe");
-    return 0;
-}
-
-static void log_stopped(const wchar_t *exe) {
-    const wchar_t *program = wcsrchr(exe, L'\\');
-    char name[PATH_LEN];
-    program_name(program ? program + 1 : exe, name);
-    log_line("%s stopped", name);
-}
-
-/* The program <id>.exe of every mod that loads, in load order, runs for as long as the game; any other stops, such
-   as the program of a mod turned off, refused or taken out of the mods folder. Runs at launch and then every second,
-   so programs added or turned on while the game runs start too. */
-static void launch_programs(void) {
+/* Scans the mods and publishes them when they changed. Runs on the watcher's thread every second, and when
+   SetEnabled asks. */
+static void rescan(void) {
     mod_set set;
     scan_mods(&set);
-    wchar_t folder[PATH_LEN], program[MANIFEST_ID_MAX + 5];
-    wchar_t(*exes)[PATH_LEN] = calloc(set.loaded + 1, sizeof *exes);
-    const wchar_t **keep = calloc(set.loaded + 1, sizeof *keep);
-    size_t kept = 0;
-    for (size_t k = 0; exes && keep && k < set.loaded; k++) {
-        size_t i = set.order[k];
-        if (program_of(&set.folders[i], &set.nodes[i], folder, program)) continue;
-        swprintf(exes[kept], PATH_LEN, L"%ls\\%ls", folder, program);
-        if (!exists(exes[kept])) continue;
-        keep[kept] = exes[kept];
-        kept++;
-        launch_one(folder, program);
-    }
-    if (exes && keep)
-        launch_retain(keep, kept, log_stopped);
-    else
-        log_line("ERROR: the mods' programs could not be checked: out of memory");
-    free(keep);
-    free(exes);
-    take_snapshot(&set);
+    int changed = take_snapshot(&set);
     free_mods(&set);
+    if (!changed) return;
+    AcquireSRWLockShared(&snapshot_lock);
+    bus_publish(TOPIC, snapshot, snapshot_len);
+    ReleaseSRWLockShared(&snapshot_lock);
 }
 
 /* Reads the installed SDK's version into sdk_version as MAJOR.MINOR.PATCH, from the product version of its plugin's
@@ -818,64 +885,49 @@ static void read_sdk_version(void) {
     free(info);
 }
 
-/* Whether mods\<folder>\<id>.exe exists for a mod with a readable mod.json. */
-static int has_program(const mod_folder *mod, const mod_node *node) {
-    wchar_t folder[PATH_LEN], program[MANIFEST_ID_MAX + 5], exe[PATH_LEN];
-    if (program_of(mod, node, folder, program)) return 0;
-    swprintf(exe, PATH_LEN, L"%ls\\%ls", folder, program);
-    return exists(exe);
+static const char *display_name(const mod_entry *mod, const mod_node *node) {
+    return node->manifest ? node->manifest->name : mod->path_utf8;
 }
-
-static const char *display_name(const mod_folder *mod, const mod_node *node) {
-    return node->manifest ? node->manifest->name : mod->name_utf8;
-}
-
-/* A folder that loads but brings nothing: no mod.json and no archive. */
-static int empty_folder(const mod_folder *mod) { return !mod->has_manifest && !mod->archives; }
 
 /* The launch's report of the mods: what loads, in which order and with what, what is off, and why the rest is not
    loaded. */
 static void report_mods(const mod_set *set) {
-    size_t off = 0, refused = 0, empty = 0;
+    size_t off = 0, refused = 0;
     for (size_t i = 0; i < set->count; i++) {
         if (strcmp(set->nodes[i].refused, TURNED_OFF) == 0)
             off++;
         else if (set->nodes[i].refused[0])
             refused++;
     }
-    for (size_t k = 0; k < set->loaded; k++) empty += empty_folder(&set->folders[set->order[k]]);
-    report("Mods: %zu loaded, %zu turned off, %zu not loaded", set->loaded - empty, off, refused + empty);
+    report("Mods: %zu loaded, %zu turned off, %zu not loaded", set->loaded, off, refused);
     if (!set->count) {
-        report("  The mods folder is empty: put each mod into a folder of its own inside it.");
+        report("  The mods folder holds no mods: put each .wcmod anywhere inside it, and each mod of .fat archives "
+               "into a folder of its own.");
         return;
     }
-    if (set->loaded > empty) report("  Loaded, in this order; where two mods change the same file, the later one wins:");
-    for (size_t k = 0, n = 0; k < set->loaded; k++) {
-        const mod_folder *mod = &set->folders[set->order[k]];
+    if (set->loaded) report("  Loaded, in this order; where two mods change the same file, the later one wins:");
+    for (size_t k = 0; k < set->loaded; k++) {
+        const mod_entry *mod = &set->mods[set->order[k]];
         const mod_node *node = &set->nodes[set->order[k]];
-        if (empty_folder(mod)) continue;
         char what[128];
-        if (mod->has_manifest)
-            snprintf(what, sizeof what, "%s%s%s", mod->manifest.version, mod->archives ? ", game files" : "",
-                     has_program(mod, node) ? ", program" : "");
+        if (mod->kind == MOD_PACKAGE)
+            snprintf(what, sizeof what, "%s%s%s", mod->manifest.version, mod->has_game ? ", game files" : "",
+                     mod->has_code ? ", code" : "");
         else
             snprintf(what, sizeof what, "%zu archive%s", mod->archives, mod->archives == 1 ? "" : "s");
-        report("  %3zu. %-30s %-28s mods\\%s%s%s", ++n, display_name(mod, node), what, mod->name_utf8,
+        report("  %3zu. %-30s %-28s mods\\%s%s%s", k + 1, display_name(mod, node), what, mod->path_utf8,
                mod->note[0] ? " - " : "", mod->note);
     }
     if (off)
-        report("  Turned off; to turn one on, remove the ! at the start of its folder's name or the file named disabled "
-               "in it:");
+        report("  Turned off; to turn one on, remove the ! at the start of its name or of its folder's, or the file "
+               "named disabled in its folder:");
     for (size_t i = 0; i < set->count; i++)
         if (strcmp(set->nodes[i].refused, TURNED_OFF) == 0)
-            report("     - %-30s mods\\%s", display_name(&set->folders[i], &set->nodes[i]), set->folders[i].name_utf8);
-    if (refused + empty) report("  Not loaded:");
+            report("     - %-30s mods\\%s", display_name(&set->mods[i], &set->nodes[i]), set->mods[i].path_utf8);
+    if (refused) report("  Not loaded:");
     for (size_t i = 0; i < set->count; i++)
         if (set->nodes[i].refused[0] && strcmp(set->nodes[i].refused, TURNED_OFF) != 0)
-            report("     ! mods\\%s: %s", set->folders[i].name_utf8, set->nodes[i].refused);
-    for (size_t k = 0; k < set->loaded; k++)
-        if (empty_folder(&set->folders[set->order[k]]))
-            report("     ! mods\\%s: %s", set->folders[set->order[k]].name_utf8, set->folders[set->order[k]].note);
+            report("     ! mods\\%s: %s", set->mods[i].path_utf8, set->nodes[i].refused);
 }
 
 /* Checks the game by its executable and finds this plugin's name; fills the folders. Returns -1 for another game. */
@@ -911,8 +963,6 @@ static void start(void) {
         report_error("this game is not supported; the mod manager runs in Watch Dogs 2");
         return;
     }
-    /* Programs inherit the game's environment. */
-    SetEnvironmentVariableW(LAUNCH_GAME_DIR_VARIABLE, game_dir);
 
     wchar_t data_dir[PATH_LEN], log_path[PATH_LEN];
     swprintf(mods_dir, PATH_LEN, L"%ls\\mods", game_dir);
@@ -936,7 +986,7 @@ static void start(void) {
     if (sdk_version[0])
         report("Wrenchcore SDK %s", sdk_version);
     else
-        report("Wrenchcore SDK is not installed: mods with mod.json do not load.");
+        report("Wrenchcore SDK is not installed: mods with code do not load.");
     report("");
     if (sdk_version[0]) {
         swprintf(log_path, PATH_LEN, L"%ls\\modmanager-bus.log", sdk_dir);
@@ -964,32 +1014,30 @@ static void start(void) {
     char err[MANIFEST_REASON_LEN];
     swprintf(bridge, PATH_LEN, L"%ls\\game.fat", sdk_dir);
     swprintf(relative, PATH_LEN, L"bin\\%ls\\game.fat", SDK_FOLDER);
-    if (exists(bridge) && add_pair(&pairs, bridge, relative, err, sizeof err))
+    if (exists(bridge) && add_archive(&pairs, bridge, relative, err, sizeof err))
         report("Wrenchcore SDK's game files do not load: %s", err);
     mod_set mods;
     scan_mods(&mods);
     collect_pairs(&mods, &pairs);
     report_mods(&mods);
+    take_snapshot(&mods);
     free_mods(&mods);
     report("");
     update_slot(&pairs);
     free(pairs.items);
     report("");
-    /* Programs and the bus come with the SDK: without it no mod has a program to run and nothing turns a mod on or
-       off in game, so no watcher starts. Watch Dogs 2 with the watcher's thread and no SDK closed 4 s after it
-       started, under Wine, at 0x17b0159 in its own code (2026-11-30). */
+    /* The watcher and the bus come with the SDK: without it no mod's code runs and nothing turns a mod on or off in
+       game. Watch Dogs 2 with the watcher's thread and no SDK closed 4 s after it started, under Wine, at 0x17b0159
+       in its own code (2026-11-30). */
     if (!sdk_version[0]) return;
-    launch_programs();
-    /* The log stays open: the watcher thread reports programs it starts later. The watcher runs before the bus is
-       joined, since SetEnabled waits on it. */
-    if (launch_watch(launch_programs)) {
-        log_line("ERROR: mods cannot be turned on or off in game: their programs are not watched (Windows error %lu)",
+    /* The watcher runs before the bus is joined, since SetEnabled waits on it. */
+    if (launch_watch(rescan)) {
+        log_line("ERROR: mods cannot be turned on or off in game: the mods folder is not watched (Windows error %lu)",
                  GetLastError());
         return;
     }
     if (bus_start(&bus))
-        log_line("ERROR: mods cannot talk to the game: wrenchcore-bus could not be joined (Windows error %lu)",
-                 GetLastError());
+        log_line("ERROR: mods cannot run: wrenchcore-bus could not be joined (Windows error %lu)", GetLastError());
     else
         bus_log("joining the bus");
 }

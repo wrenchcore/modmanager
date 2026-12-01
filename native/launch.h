@@ -1,6 +1,6 @@
-/* The mods' programs, started by the plugin and kept running for as long as the game: one <id>.exe per mod that
-   loads, in its folder, with stdout and stderr in the log the caller names (plugin.c: <id>.log beside it) and the
-   game's folder in LAUNCH_GAME_DIR_VARIABLE, which the plugin sets in the game's environment they inherit. Windows only. The Wrenchcore SDK's plugin builds launch.c too, to start the bus's router.
+/* Programs kept running beside the game for as long as it runs, with stdout and stderr in the log the caller names,
+   and a watcher thread. Windows only. The Wrenchcore SDK's plugin starts the bus's router with it; the mod manager
+   starts no program and uses the watcher to scan the mods folder every second (plugin.c).
 
      job      every program is in one kill-on-close job, so it ends when the game does, however the game exits
      watch    a thread runs the caller's rescan every second, which keeps the programs that should run
@@ -19,9 +19,6 @@
 /* A program that exits with this code is started again within a second, its log kept. The bus's package pipe exits
    so when opening a pipe hung, which under Wine leaves every later open in the process hanging too. */
 #define LAUNCH_RESTART_CODE 75
-
-/* Programs find the game's folder in this environment variable, as service.GameDirVariable names it. */
-#define LAUNCH_GAME_DIR_VARIABLE L"WDMODMANAGER_GAME_DIR"
 
 /* Starts exe in work_dir with stdout and stderr in log_path; the program is killed when the game exits.
    Returns 0 when started, 1 when launch_program had it already, -1 when it could not start, in which case the

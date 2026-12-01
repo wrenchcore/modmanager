@@ -1,10 +1,10 @@
-// Package manifest reads, checks and writes mod.json, the file that makes a folder of mods a mod made with Wrenchcore
-// SDK: what its program is called, what SDK it needs and which mods load before it. The plugin applies the same rules
+// Package manifest reads, checks and writes mod.json, the file in every mod package (.wcmod) made with Wrenchcore
+// SDK: what the mod is called, what SDK it needs and which mods load before it. The plugin applies the same rules
 // with the same messages in manifest/native/manifest.c; both pass testdata/manifests.json.
 //
 // mod.json is one JSON object, optionally after a UTF-8 byte order mark that Windows editors write:
 //
-//	id            string    1 to 64 of A-Z a-z 0-9 _ -, compared without case; the program is <id>.exe
+//	id            string    1 to 64 of A-Z a-z 0-9 _ -, compared without case
 //	name          string    what players read, not empty
 //	version       string    MAJOR.MINOR.PATCH
 //	sdk           string    MAJOR.MINOR of the SDK the mod was built for
@@ -36,7 +36,7 @@ const File = "mod.json"
 
 // Manifest is the content of mod.json.
 type Manifest struct {
-	// ID names the mod's program, <ID>.exe, and its archive: 1 to 64 letters, digits, _ or -. Ids compare without case.
+	// ID names the mod: 1 to 64 letters, digits, _ or -. Ids compare without case.
 	ID string `json:"id"`
 	// Name is what players read.
 	Name string `json:"name"`
