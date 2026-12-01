@@ -157,7 +157,7 @@ A mod loads after the mods it needs. The manager refuses a mod whose `mod.json` 
 
 | Package | What it holds |
 | --- | --- |
-| [`service`](service) | A client of the `modmanager` service on [the bus](https://github.com/wrenchcore/bus): `List` and `SetEnabled`; `GameDir` for a mod's program. |
+| [`service`](service) | A client of the `modmanager` service on [the bus](https://github.com/wrenchcore/sdk/tree/HEAD/runtime/bus): `List` and `SetEnabled`; `GameDir` for a mod's program. |
 | [`manifest`](manifest) | Reads, checks and writes `mod.json` with the same rules as the plugin; both pass [`manifest/testdata/manifests.json`](manifest/testdata/manifests.json). |
 ## Build from source
 
@@ -173,7 +173,7 @@ make dist        # build/dist/WDModManager-setup.exe and WDModManager.zip, for e
 make dev GAME_DIR=<game folder>   # install, with the game closed
 ```
 
-The build fetches two Go modules and compiles their C into the plugin: the bus's client from [github.com/wrenchcore/bus](https://github.com/wrenchcore/bus) at the commit `go.mod` requires, and the `.fat` reader from [github.com/wrenchcore/disrupt](https://github.com/wrenchcore/disrupt) at `DISRUPT_VERSION` in the `Makefile`.
+The build fetches two Go modules and compiles their C into the plugin: the bus's client from [Wrenchcore SDK's `runtime/bus`](https://github.com/wrenchcore/sdk/tree/HEAD/runtime/bus) at the commit `go.mod` requires, and the `.fat` reader from [github.com/wrenchcore/disrupt](https://github.com/wrenchcore/disrupt) at `DISRUPT_VERSION` in the `Makefile`.
 
 ## Credits
 

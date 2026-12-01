@@ -24,10 +24,10 @@ MPACK_SRC := $(MPACK)/src/mpack
 UAL_URL ?= https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/v10.0.5/Ultimate-ASI-Loader-NoPDB_x64.zip
 UAL_LICENSE_URL ?= https://raw.githubusercontent.com/ThirteenAG/Ultimate-ASI-Loader/v10.0.5/license
 
-# The bus's C client (native/bus.h) comes from the bus module at the commit go.mod requires. The .fat reader
+# The bus's C client (native/bus.h) comes from the SDK's bus module at the commit go.mod requires. The .fat reader
 # (native/fat.h) comes from the disrupt module at DISRUPT_VERSION, a commit of its main; it is pinned here because no
 # Go code imports disrupt, so go.mod cannot hold it.
-BUS_MODULE := github.com/wrenchcore/bus
+BUS_MODULE := github.com/wrenchcore/sdk/runtime/bus
 DISRUPT_VERSION := v0.0.0-20261130174056-7efb92e5563e
 DISRUPT_MODULE := github.com/wrenchcore/disrupt@$(DISRUPT_VERSION)
 module_dir = $(shell $(GO) mod download $(1) && $(GO) list -m -f '{{.Dir}}' $(1))

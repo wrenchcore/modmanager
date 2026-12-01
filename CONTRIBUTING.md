@@ -16,7 +16,7 @@ To try a change in a game, close the game and run `make dev GAME_DIR=<game folde
 ## Rules for changes
 
 - The plugin (`native/`) and the Go package `manifest` read `mod.json` by the same rules and give the same messages. A change to either goes into both, with a case in `manifest/testdata/manifests.json`, which both test suites read.
-- The bus and the `.fat` reader live in [github.com/wrenchcore/bus](https://github.com/wrenchcore/bus) and [github.com/wrenchcore/disrupt](https://github.com/wrenchcore/disrupt); a change to either goes there, and this repository moves to the new commit (`go get github.com/wrenchcore/bus@main`, `DISRUPT_VERSION` in the `Makefile`).- A fixed bug comes with the test that fails without the fix.
+- The bus and the `.fat` reader live in [the SDK's `runtime/bus`](https://github.com/wrenchcore/sdk/tree/HEAD/runtime/bus) and [github.com/wrenchcore/disrupt](https://github.com/wrenchcore/disrupt); a change to either goes there, and this repository moves to the new commit (`go get github.com/wrenchcore/sdk/runtime/bus`, `DISRUPT_VERSION` in the `Makefile`).- A fixed bug comes with the test that fails without the fix.
 - Comments state facts: a constraint, an ordering, the reason a branch exists. They do not restate the code.
 - The plugin must never leave the game's own files damaged: any step that writes into `data_win64` leaves a consistent index and `.dat` behind if the game stops right after it.
 

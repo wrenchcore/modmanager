@@ -5,8 +5,10 @@ the Go packages mods and the SDK use to read `mod.json` and to call the mod mana
 product for players, unlike the libraries it builds on.
 
 - It owns the mods folder, the patch slot in `data_win64` and the mods' programs, nothing else: the bus is
-  `github.com/wrenchcore/bus`, the `.fat` reader `github.com/wrenchcore/disrupt` (`native/`), both at a pinned commit
-  of their `main` (`go.mod`, `DISRUPT_VERSION` in the `Makefile`). A change to them goes there first, then the pin
+  the SDK's `github.com/wrenchcore/sdk/runtime/bus`, the `.fat` reader `github.com/wrenchcore/disrupt` (`native/`),
+  both at a pinned commit (`go.mod`, `DISRUPT_VERSION` in the `Makefile`). Only the bus's C client is built into the
+  plugin, so it needs no SDK installed: without the SDK's router the service is not served and mods' folders load
+  as before. A change to them goes there first, then the pin
   moves here.
 - What is installed keeps working with new builds: the `modmanager` service's methods and their fields, `mod.json`'s
   rules, `WDMODMANAGER_GAME_DIR`, the restart code 75, the slot `patch3` with its marker `patch3.modmanager`, and the

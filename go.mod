@@ -2,7 +2,7 @@ module github.com/wrenchcore/modmanager
 
 go 1.27
 
-require github.com/wrenchcore/bus v0.0.0-20261130224338-d40f89a568a5
+require github.com/wrenchcore/sdk/runtime/bus v0.0.0-20261201222011-99015d66a5bb
 
 require (
 	github.com/Microsoft/go-winio v0.6.4 // indirect

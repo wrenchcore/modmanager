@@ -16,8 +16,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/wrenchcore/bus/client"
-	"github.com/wrenchcore/bus/router"
+	"github.com/wrenchcore/sdk/runtime/bus/client"
+	"github.com/wrenchcore/sdk/runtime/bus/router"
 )
 
 func TestGameDirComesFromTheModManager(t *testing.T) {

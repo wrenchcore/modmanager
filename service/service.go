@@ -18,8 +18,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/wrenchcore/bus/client"
 	"github.com/wrenchcore/modmanager/manifest"
+	"github.com/wrenchcore/sdk/runtime/bus/client"
 )
 
 // GameDirVariable names the environment variable that holds the game's folder; the mod manager sets it for the
