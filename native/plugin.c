@@ -35,7 +35,7 @@
 
    A mod is {"path" (from mods\, with \), "manifest" (left out without a readable mod.json), "enabled", "refused",
    "archive", "loaded", "code", "order", "stamp" (a package's last write time, 0 for a folder)}. The topic modmanager carries the same list. Log: mods\modmanager.log,
-   rewritten each launch, the bus's steps among the rest. */
+   rewritten each launch. */
 
 #define WIN32_LEAN_AND_MEAN
 #define UNICODE
@@ -127,8 +127,7 @@ typedef struct {
     size_t loaded;
 } mod_set;
 
-/* mods\modmanager.log, for players: a report of the launch, then what happens while the game runs, the bus's steps
-   among it. */
+/* mods\modmanager.log, for players: a report of the launch, then what happens while the game runs. */
 static FILE *log_file;
 static wchar_t mods_dir[PATH_LEN];
 static wchar_t sdk_dir[PATH_LEN];
@@ -172,13 +171,6 @@ static void report(const char *fmt, ...) {
 
 /* Something that happened, with its time. */
 static void log_line(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    write_line(log_file, 1, fmt, ap);
-    va_end(ap);
-}
-
-static void bus_log(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     write_line(log_file, 1, fmt, ap);
@@ -734,7 +726,8 @@ static int serve_modmanager(const char *caller, const char *method, mpack_node_t
 }
 
 static const bus_service bus_services[] = {{"modmanager", serve_modmanager}};
-static const bus_config bus = {.services = bus_services, .service_count = 1, .log_line = bus_log};
+/* The connection's steps are not logged here: the SDK's log shows the mod manager joining and leaving the bus. */
+static const bus_config bus = {.services = bus_services, .service_count = 1};
 
 /* An archive in the slot left by a manual install or another manager becomes an ordinary mod instead of
    being overwritten. */
@@ -994,16 +987,6 @@ static void start(void) {
         report("Wrenchcore SDK is not installed: mods with code do not load.");
     report("");
 
-    /* Game scripts open mod files relative to the working folder, which depends on how the game was started:
-       bin when started directly, the game folder otherwise. The game needs it as it is (EasyAntiCheat looks for
-       its files there), so it is only recorded. */
-    wchar_t working[PATH_LEN];
-    char working_utf8[PATH_LEN];
-    if (GetCurrentDirectoryW(PATH_LEN, working)) {
-        to_utf8(working, working_utf8, PATH_LEN);
-        bus_log("the game's working folder: %s", working_utf8);
-    }
-
     if (adopt_foreign_slot()) {
         report_error("the existing archive in the mods' slot could not be moved into the mods folder");
         return;
@@ -1038,9 +1021,7 @@ static void start(void) {
         return;
     }
     if (bus_start(&bus))
-        log_line("ERROR: mods cannot run: wrenchcore-bus could not be joined (Windows error %lu)", GetLastError());
-    else
-        bus_log("joining the bus");
+        log_line("ERROR: mods cannot run: the bus cannot be joined (Windows error %lu)", GetLastError());
 }
 
 /* Ultimate ASI Loader calls this at the game's entry point, before the engine opens any archive, so the slot is built
