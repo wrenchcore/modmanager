@@ -34,8 +34,8 @@
      SetEnabled  {"path": string, "enabled": bool}  switch_mod, then the mods once the next scan ran
 
    A mod is {"path" (from mods\, with \), "manifest" (left out without a readable mod.json), "enabled", "refused",
-   "archive", "loaded", "code", "order", "stamp" (a package's last write time, 0 for a folder)}. The topic modmanager carries the same list. Logs: mods\modmanager.log for
-   players, rewritten each launch; modmanager-bus.log in the SDK's folder for the bus's steps. */
+   "archive", "loaded", "code", "order", "stamp" (a package's last write time, 0 for a folder)}. The topic modmanager carries the same list. Log: mods\modmanager.log,
+   rewritten each launch, the bus's steps among the rest. */
 
 #define WIN32_LEAN_AND_MEAN
 #define UNICODE
@@ -127,9 +127,9 @@ typedef struct {
     size_t loaded;
 } mod_set;
 
-/* mods\modmanager.log, for players: a report of the launch, then what happens while the game runs. The bus's steps go
-   to modmanager-bus.log in the SDK's folder, beside the router's log, for developers. */
-static FILE *log_file, *bus_log_file;
+/* mods\modmanager.log, for players: a report of the launch, then what happens while the game runs, the bus's steps
+   among it. */
+static FILE *log_file;
 static wchar_t mods_dir[PATH_LEN];
 static wchar_t sdk_dir[PATH_LEN];
 /* The plugin's name without .asi, for the log and the message box. */
@@ -181,7 +181,7 @@ static void log_line(const char *fmt, ...) {
 static void bus_log(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    write_line(bus_log_file, 1, fmt, ap);
+    write_line(log_file, 1, fmt, ap);
     va_end(ap);
 }
 
@@ -993,10 +993,6 @@ static void start(void) {
     else
         report("Wrenchcore SDK is not installed: mods with code do not load.");
     report("");
-    if (sdk_version[0]) {
-        swprintf(log_path, PATH_LEN, L"%ls\\modmanager-bus.log", sdk_dir);
-        bus_log_file = _wfopen(log_path, L"w");
-    }
 
     /* Game scripts open mod files relative to the working folder, which depends on how the game was started:
        bin when started directly, the game folder otherwise. The game needs it as it is (EasyAntiCheat looks for

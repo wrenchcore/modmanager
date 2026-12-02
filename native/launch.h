@@ -16,11 +16,12 @@
 
 #include <wchar.h>
 
-/* A program that exits with this code is started again within a second, its log kept. The bus's package pipe exits
+/* A program that exits with this code is started again within a second. The bus's package pipe exits
    so when opening a pipe hung, which under Wine leaves every later open in the process hanging too. */
 #define LAUNCH_RESTART_CODE 75
 
-/* Starts exe in work_dir with stdout and stderr in log_path; the program is killed when the game exits.
+/* Starts exe in work_dir with stdout and stderr appended to log_path, which the caller may write to as well; the
+   program is killed when the game exits.
    Returns 0 when started, 1 when launch_program had it already, -1 when it could not start, in which case the
    watcher starts it once its file changes. */
 int launch_program(const wchar_t *exe, const wchar_t *work_dir, const wchar_t *log_path);

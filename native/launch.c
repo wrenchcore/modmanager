@@ -1,8 +1,8 @@
 /* The functions launch.h declares. A program is started suspended, put into the job and resumed, so it never runs
    outside the job; its standard input is NUL. The watcher keeps per program the file time it was built from (built)
    and the one seen in the last round (seen): a new build starts once both rounds agree, so a file still being copied
-   never runs, and the old process is terminated and waited for first. A restart for LAUNCH_RESTART_CODE appends to
-   the log; any other start rewrites it. rounds_started and rounds_done, under rounds_lock, let launch_rescan_now wait
+   never runs, and the old process is terminated and waited for first. Every start appends to the log, shared for
+   writing, so the caller may write its own lines into the same file and empty it when it likes. rounds_started and rounds_done, under rounds_lock, let launch_rescan_now wait
    for a round that began after it woke the watcher. */
 
 #define WIN32_LEAN_AND_MEAN
@@ -47,11 +47,10 @@ static int file_time(const wchar_t *path, FILETIME *time) {
     return 0;
 }
 
-/* A program asked to run again, as one that found itself stuck does, keeps its log. */
-static int start(program *p, int again) {
+static int start(program *p) {
     SECURITY_ATTRIBUTES inherit = {sizeof inherit, NULL, TRUE};
-    HANDLE out = CreateFileW(p->log_path, again ? FILE_APPEND_DATA : GENERIC_WRITE, FILE_SHARE_READ, &inherit,
-                             again ? OPEN_ALWAYS : CREATE_ALWAYS, 0, NULL);
+    HANDLE out = CreateFileW(p->log_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_ALWAYS,
+                             0, NULL);
     HANDLE in = CreateFileW(L"NUL", GENERIC_READ, 0, &inherit, OPEN_EXISTING, 0, NULL);
     STARTUPINFOW si = {0};
     si.cb = sizeof si;
@@ -94,7 +93,7 @@ static DWORD WINAPI watch(void *param) {
                 GetExitCodeProcess(p->process, &code) && code == LAUNCH_RESTART_CODE) {
                 CloseHandle(p->process);
                 p->process = NULL;
-                start(p, 1);
+                start(p);
                 continue;
             }
             if (!changed || !settled) continue;
@@ -105,7 +104,7 @@ static DWORD WINAPI watch(void *param) {
                 p->process = NULL;
             }
             p->built = now;
-            start(p, 0);
+            start(p);
         }
         AcquireSRWLockExclusive(&rounds_lock);
         rounds_done = round;
@@ -150,7 +149,7 @@ int launch_program(const wchar_t *exe, const wchar_t *work_dir, const wchar_t *l
     p->seen = p->built;
     /* Kept when it failed too, so a broken build is not started again every round, only once its file changes. */
     program_count++;
-    return start(p, 0) ? -1 : 0;
+    return start(p) ? -1 : 0;
 }
 
 /* Ends exe if launch_program started it, and forgets it, so a later launch_program starts it again. */

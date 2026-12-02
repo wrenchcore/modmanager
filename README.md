@@ -124,8 +124,7 @@ A `patch3` installed earlier by hand is moved into `mods\patch3_previous` and ke
 
 Uninstall **Watch Dogs Mod Manager for** the game in Windows' list of installed apps. It removes the manager and its files in `data_win64`. `dinput8.dll` stays in `bin`, since other mods may use it.
 
-After an install from the archive, delete `WDModManager.asi` from `bin`, `dinput8.dll` unless other mods use it, and the manager's files in `data_win64`: `patch3.fat`, `patch3.dat` and `patch3.modmanager`. With Wrenchcore SDK installed, also delete `modmanager-bus.log` from `bin\WD2WrenchcoreSDK`.
-
+After an install from the archive, delete `WDModManager.asi` from `bin`, `dinput8.dll` unless other mods use it, and the manager's files in `data_win64`: `patch3.fat`, `patch3.dat` and `patch3.modmanager`.
 Your `mods` folder stays; delete it too if you no longer need it.
 
 ## For mod authors
